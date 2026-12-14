@@ -38,7 +38,7 @@ jobs:
             GOOS=windows GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS -H windowsgui" -o "dist/kirinsgate-windows-${arch}.exe" ./cmd/kirinsgate
           done
 
-          (cd extension && zip -qr ../dist/kirinsgate-extension.zip .)
+          ./scripts/build-extension.sh
           (cd dist && sha256sum kirinsgate-* kg-dns-* > SHA256SUMS.txt)
 
       - name: Sign SHA256SUMS.txt with Ed25519 (optional secret)

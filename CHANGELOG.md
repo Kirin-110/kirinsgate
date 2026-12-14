@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (Roadmap for 0.2.0)
+
+- 5-sample rolling DNS stabilization window (prioritize resolvers matching the VPN IP's country or allowed countries so anycast PoP hops like LV ↔ LT ↔ PL do not cause false DNS-leak warnings).
+
 ## 0.1.0
 
 Initial open-source release of **Kirins;Gate** (GPL-3.0), forked from the last open-source commit (`e01c7c4`) of `ef1m03/kordon`.
