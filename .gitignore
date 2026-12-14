@@ -1,0 +1,9 @@
+dist/
+build/
+*.syso
+.DS_Store
+deploy/.env
+server/*.db
+server/__pycache__/
+server/data/
+*.pyc

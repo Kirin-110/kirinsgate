@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Linux & Windows release artifacts
+        env:
+          CGO_ENABLED: "0"
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          VER="${VERSION#v}"
+          LDFLAGS="-s -w -X main.version=${VER} -X github.com/Kirin-110/kirinsgate/internal/config.BuildGitHubRepo=${GITHUB_REPOSITORY}"
+          if [ -n "${{ secrets.KG_UPDATE_PUBKEY }}" ]; then
+            LDFLAGS="${LDFLAGS} -X github.com/Kirin-110/kirinsgate/internal/config.BuildUpdatePubKey=${{ secrets.KG_UPDATE_PUBKEY }}"
+          fi
+
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o dist/kirinsgate ./cmd/kirinsgate
+            tar -C dist -czf "dist/kirinsgate-linux-${arch}.tar.gz" kirinsgate
+            rm dist/kirinsgate
+
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/kg-dns-linux-${arch}" ./cmd/kg-dns
+            GOOS=windows GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS -H windowsgui" -o "dist/kirinsgate-windows-${arch}.exe" ./cmd/kirinsgate
+          done
+
+          (cd extension && zip -qr ../dist/kirinsgate-extension.zip .)
+          (cd dist && sha256sum kirinsgate-* kg-dns-* > SHA256SUMS.txt)
+
+      - name: Sign SHA256SUMS.txt with Ed25519 (optional secret)
+        if: ${{ secrets.KG_ED25519_PRIVKEY_PEM != '' }}
+        env:
+          PRIVKEY: ${{ secrets.KG_ED25519_PRIVKEY_PEM }}
+        run: |
+          printf '%s\n' "$PRIVKEY" > /tmp/kg-sign.pem
+          openssl pkeyutl -sign -inkey /tmp/kg-sign.pem -rawin -in dist/SHA256SUMS.txt -out /tmp/sig.bin
+          base64 -w0 /tmp/sig.bin > dist/SHA256SUMS.txt.sig
+          rm -f /tmp/kg-sign.pem /tmp/sig.bin
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

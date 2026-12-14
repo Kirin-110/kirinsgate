@@ -1,0 +1,54 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - kirinsgate-cloud
+
+  kirinsgate-cloud:
+    image: python:3.12-slim
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KG_BIND: "0.0.0.0"
+      KG_PORT: "8095"
+      KG_DB: "/state/kirinsgate.db"
+      KG_DATA_DIR: "/state/data"
+      KG_PANEL_URL: "https://${PANEL_HOST}/panel"
+    volumes:
+      - ../server:/app:ro
+      - cloud_state:/state
+    command: ["python3", "/app/kirinsgate_cloud.py"]
+
+  coturn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./coturn.conf.example:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+
+  # Optional: authoritative DNS whoami server (requires free UDP/53 and NS delegation for DNS_HOST).
+  kg-dns:
+    image: golang:1.24-alpine
+    profiles: ["dns"]
+    restart: unless-stopped
+    ports:
+      - "53:5353/udp"
+    volumes:
+      - ../:/src:ro
+    working_dir: /src
+    command: ["go", "run", "./cmd/kg-dns", "-listen", ":5353"]
+
+volumes:
+  caddy_data:
+  caddy_config:
+  cloud_state:

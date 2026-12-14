@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run Go tests
+        run: go test -race ./...
+        if: runner.os == 'Linux'
+      - name: Run Go tests (Windows)
+        run: go test ./...
+        if: runner.os == 'Windows'
+      - name: Build binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./cmd/kirinsgate
+          go build ./cmd/kg-dns
+
+  cloud-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test self-hosted cloud server
+        working-directory: server
+        run: python3 -m unittest test_cloud.py -v

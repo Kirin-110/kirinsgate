@@ -1,0 +1,29 @@
+# Caddy v2 configuration for Kirins;Gate self-hosted infrastructure.
+# Automatic HTTPS via Let's Encrypt, zero access logs.
+# Replace hostnames or run via docker-compose.yml with deploy/.env.
+
+{$IP_HOST}, {$IP6_HOST} {
+	log {
+		output discard
+	}
+	header {
+		Content-Type "text/plain; charset=utf-8"
+		Cache-Control "no-store"
+	}
+	respond "{remote_host}\n" 200
+}
+
+{$API_HOST} {
+	log {
+		output discard
+	}
+	reverse_proxy kirinsgate-cloud:8095
+}
+
+{$PANEL_HOST} {
+	log {
+		output discard
+	}
+	redir / /panel 302
+	reverse_proxy kirinsgate-cloud:8095
+}

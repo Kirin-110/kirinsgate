@@ -1,0 +1,12 @@
+# Minimal STUN-only coturn configuration for Kirins;Gate WebRTC leak checks.
+# No TURN relay traffic, zero disk logs.
+
+listening-port=3478
+stun-only
+fingerprint
+no-tls
+no-dtls
+no-multicast-peers
+no-cli
+no-stdout-log
+log-file=/dev/null

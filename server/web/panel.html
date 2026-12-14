@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kirins;Gate Remote</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#f1f5f9; --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --accent:#38bdf8; }
+  body { margin:0; padding:16px; font:14px/1.45 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width:720px; margin:0 auto; }
+  h1 { font-size:20px; margin:0 0 12px; display:flex; align-items:center; justify-content:space-between; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:12px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .badge { padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#334155; }
+  .badge.ok { background:rgba(34,197,94,.2); color:var(--ok); }
+  .badge.frozen { background:rgba(245,158,11,.2); color:var(--warn); }
+  .badge.blocked { background:rgba(239,68,68,.2); color:var(--bad); }
+  .meta { color:var(--muted); font-size:12px; margin-top:6px; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
+  button { background:#0f172a; color:var(--text); border:1px solid var(--line); padding:7px 12px; border-radius:9px; cursor:pointer; font-size:13px; }
+  button:hover { border-color:var(--accent); }
+  button.pri { background:var(--accent); color:#0f172a; border-color:var(--accent); font-weight:600; }
+  .toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#020617; border:1px solid var(--line); padding:8px 14px; border-radius:10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span>Kirins;Gate Remote</span><button onclick="load()">↻</button></h1>
+  <div id="list"><div class="card">Loading…</div></div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) tg.ready();
+const token = new URLSearchParams(location.search).get("token") || "";
+function headers() {
+  const h = { "Content-Type": "application/json" };
+  if (tg && tg.initData) h["X-Telegram-Init-Data"] = tg.initData;
+  if (token) h["X-Panel-Token"] = token;
+  return h;
+}
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.hidden = false;
+  setTimeout(() => el.hidden = true, 2500);
+}
+function esc(s) { return String(s||"").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function cmd(device_id, action, value = "") {
+  const r = await fetch("/api/panel/cmd", { method: "POST", headers: headers(), body: JSON.stringify({ device_id, action, value }) });
+  if (r.ok) toast("Command queued: " + action);
+  else toast("Error: " + r.status);
+}
+async function load() {
+  const r = await fetch("/api/panel/devices", { headers: headers() });
+  const box = document.getElementById("list");
+  if (!r.ok) { box.innerHTML = `<div class="card">Unauthorized (${r.status}). Open from Telegram bot (/panel).</div>`; return; }
+  const { devices = [] } = await r.json();
+  if (!devices.length) { box.innerHTML = `<div class="card">No linked devices yet.</div>`; return; }
+  box.innerHTML = devices.map(d => {
+    const st = !d.online ? "offline" : d.data.paused ? "paused" : (d.data.status || "ok");
+    const apps = (d.data.apps || []).join(", ") || "no active protected apps";
+    const speed = (d.data.speed || []).filter(p => !p.error).map(p => `${p.service}: ${p.latency_ms}ms`).join(" · ");
+    return `<div class="card">
+      <div class="row"><b>${esc(d.device)} (${esc(d.os)})</b><span class="badge ${esc(st)}">${esc(st)} ${esc(d.data.country || "")}</span></div>
+      <div class="meta">Apps: ${esc(apps)}${d.data.active_profile ? " · Profile: " + esc(d.data.active_profile) : ""}</div>
+      ${speed ? `<div class="meta">AI latency: ${esc(speed)}</div>` : ""}
+      <div class="btns">
+        <button onclick="cmd('${esc(d.id)}','check_now')">Check IP</button>
+        <button onclick="cmd('${esc(d.id)}','pause_15')">Pause 15m</button>
+        <button onclick="cmd('${esc(d.id)}','pause_60')">Pause 1h</button>
+        <button class="pri" onclick="cmd('${esc(d.id)}','unpause')">Resume</button>
+        <button onclick="cmd('${esc(d.id)}','allow_ip')">Allow IP</button>
+        <button onclick="cmd('${esc(d.id)}','allow_country')">Allow Country</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+load();
+setInterval(load, 8000);
+</script>
+</body>
+</html>
