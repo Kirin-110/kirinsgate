@@ -12,6 +12,8 @@ var (
 	ntdll            = windows.NewLazySystemDLL("ntdll.dll")
 	ntSuspendProcess = ntdll.NewProc("NtSuspendProcess")
 	ntResumeProcess  = ntdll.NewProc("NtResumeProcess")
+	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
+	resumeThread     = kernel32.NewProc("ResumeThread")
 	user32           = windows.NewLazySystemDLL("user32.dll")
 	enumWindows      = user32.NewProc("EnumWindows")
 	getWindowPID     = user32.NewProc("GetWindowThreadProcessId")
@@ -20,7 +22,9 @@ var (
 
 const (
 	processSuspendResume = 0x0800
+	threadSuspendResume  = 0x0002
 	wmClose              = 0x0010
+	maxResumeDrain       = 64
 )
 
 type cached struct {
@@ -148,13 +152,46 @@ func (c *osController) Resume(p Proc) error {
 	if depth < 1 {
 		depth = 1
 	}
-	var lastErr error
-	for i := 0; i < depth; i++ {
-		if err := ntCall(ntResumeProcess, p); err != nil {
-			lastErr = err
+	return withHandle(p, processSuspendResume, func(h windows.Handle) error {
+		var lastErr error
+		for i := 0; i < depth; i++ {
+			if st, _, _ := ntResumeProcess.Call(uintptr(h)); st != 0 {
+				lastErr = windows.NTStatus(st)
+			}
 		}
+		// Drain any leftover suspend counts accumulated across daemon crashes or
+		// fail-closed supervisor restarts so Resume is idempotent like SIGCONT on Unix.
+		drainProcessThreads(uint32(p.PID))
+		return lastErr
+	})
+}
+
+func drainProcessThreads(pid uint32) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return
 	}
-	return lastErr
+	defer windows.CloseHandle(snap)
+
+	var te windows.ThreadEntry32
+	te.Size = uint32(unsafe.Sizeof(te))
+	for err = windows.Thread32First(snap, &te); err == nil; err = windows.Thread32Next(snap, &te) {
+		if te.OwnerProcessID != pid {
+			continue
+		}
+		th, oerr := windows.OpenThread(threadSuspendResume, false, te.ThreadID)
+		if oerr != nil {
+			continue
+		}
+		for i := 0; i < maxResumeDrain; i++ {
+			prev, _, _ := resumeThread.Call(uintptr(th))
+			// ResumeThread returns (DWORD)-1 on error, 0 if not suspended, 1 if now resumed (1 -> 0).
+			if uint32(prev) == ^uint32(0) || uint32(prev) <= 1 {
+				break
+			}
+		}
+		_ = windows.CloseHandle(th)
+	}
 }
 
 func (c *osController) Kill(p Proc) error {

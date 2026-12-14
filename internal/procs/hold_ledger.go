@@ -36,18 +36,29 @@ func FreezeTargets(cfg *config.Config, self int, ledgerPath string) []Proc {
 	return held
 }
 
-// ReleaseLedger resumes any processes saved in ledgerPath and removes the ledger file.
-func ReleaseLedger(ledgerPath string) {
+// TakeLedger reads and deletes ledgerPath, returning any processes previously frozen
+// by the fail-closed supervisor so the restarted daemon can adopt and resume them cleanly.
+func TakeLedger(ledgerPath string) []Proc {
 	b, err := os.ReadFile(ledgerPath)
 	if err != nil {
-		return
-	}
-	var l HoldLedger
-	if json.Unmarshal(b, &l) == nil {
-		ctrl := New()
-		for _, p := range l.Procs {
-			_ = ctrl.Resume(p)
-		}
+		return nil
 	}
 	_ = os.Remove(ledgerPath)
+	var l HoldLedger
+	if json.Unmarshal(b, &l) != nil {
+		return nil
+	}
+	return l.Procs
+}
+
+// ReleaseLedger resumes any processes saved in ledgerPath and removes the ledger file.
+func ReleaseLedger(ledgerPath string) {
+	held := TakeLedger(ledgerPath)
+	if len(held) == 0 {
+		return
+	}
+	ctrl := New()
+	for _, p := range held {
+		_ = ctrl.Resume(p)
+	}
 }

@@ -527,6 +527,25 @@ func (g *Guard) resume(gr *group) {
 	gr.frozen = map[int]procs.Proc{}
 }
 
+// AdoptHeld imports processes frozen by the fail-closed supervisor before a daemon
+// restart so the new Guard instance knows they are already suspended, avoids
+// double-freezing them, and resumes them as soon as an allowed IP is confirmed.
+func (g *Guard) AdoptHeld(held []procs.Proc) {
+	if len(held) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.recovered = true
+	for _, p := range held {
+		if gr := g.ownerOf(p); gr != nil {
+			gr.frozen[p.PID] = p
+		} else {
+			_ = g.d.Procs.Resume(p)
+		}
+	}
+}
+
 func (g *Guard) resumeAll() {
 	for _, gr := range g.groups {
 		g.resume(gr)
@@ -588,8 +607,9 @@ func (g *Guard) enforce(now time.Time) {
 		}
 	}
 
-	if !g.recovered {
-		// If Kirins;Gate crashed while apps were frozen, they would stay frozen forever.
+	if !g.recovered && g.allGroupsOK() {
+		// If a previous instance was hard-killed while apps were frozen, resume them
+		// only once the network is confirmed safe (never while Starting/Suspect).
 		g.recovered = true
 		for _, p := range list {
 			_ = g.d.Procs.Resume(p)
@@ -599,6 +619,15 @@ func (g *Guard) enforce(now time.Time) {
 	for _, gr := range g.groups {
 		g.enforceGroup(now, gr)
 	}
+}
+
+func (g *Guard) allGroupsOK() bool {
+	for _, gr := range g.groups {
+		if gr.status != OK {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *Guard) enforceGroup(now time.Time, gr *group) {

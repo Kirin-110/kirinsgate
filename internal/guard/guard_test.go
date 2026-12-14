@@ -563,3 +563,24 @@ func TestReusedPIDIsFrozenAgain(t *testing.T) {
 		t.Fatal("new process with a reused PID was left running")
 	}
 }
+
+func TestAdoptHeldResumesOnAllowedIP(t *testing.T) {
+	h := newHarness(t, "64.137.54.87")
+	// Simulate fail-closed supervisor holding claude across a daemon crash.
+	h.p.frozen[claude.PID] = true
+	h.g.AdoptHeld([]procs.Proc{claude})
+
+	// First probe returns disallowed -> claude stays frozen without error.
+	h.step(0)
+	h.probe("95.24.1.1", "RU")
+	if !h.p.frozen[claude.PID] {
+		t.Fatal("claude should remain frozen while IP is disallowed")
+	}
+
+	// Allowed IP returns -> adopted process must be resumed cleanly.
+	h.step(time.Second)
+	h.probe("64.137.54.87", "NL")
+	if h.p.frozen[claude.PID] {
+		t.Fatal("adopted process was not resumed after allowed IP returned")
+	}
+}

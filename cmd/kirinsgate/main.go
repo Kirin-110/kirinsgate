@@ -87,6 +87,7 @@ func run(tray bool) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := app.NewRunner(ctx, cfg)
+	r.G.AdoptHeld(procs.TakeLedger(holdLedgerPath()))
 	r.OnConfigError = func(err error) { app.Notify(ui.T("cfg.error.t"), ui.T("cfg.error.b", err)) }
 	stats := app.LoadStats()
 	speed := app.NewSpeedTracker()
