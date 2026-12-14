@@ -172,8 +172,8 @@ func (r *Runner) Run() {
 	defer r.G.Shutdown()
 	changes := netwatch.Changes(r.ctx)
 	sleepEvents := power.WatchSleep(r.ctx)
-	last := time.Now()
-	r.G.Step(last)
+	var lastFlush time.Time
+	r.G.Step(time.Now())
 	_ = os.Remove(filepath.Join(Dir(), "hold.json"))
 	for {
 		select {
@@ -190,20 +190,20 @@ func (r *Runner) Run() {
 				r.G.OnSleep(now)
 			} else {
 				Logf("system woke up: checking IP before resuming")
-				r.flushDNS(r.G.Snapshot(now).Config)
 				r.G.OnWake(now)
 				r.G.Step(now)
-			}
-			last = now
-		case <-changes:
-			if now := time.Now(); now.Sub(last) >= 100*time.Millisecond {
+				lastFlush = now
 				r.flushDNS(r.G.Snapshot(now).Config)
-				r.G.Step(now)
-				last = now
+			}
+		case <-changes:
+			now := time.Now()
+			r.G.Step(now)
+			if now.Sub(lastFlush) >= 2*time.Second {
+				lastFlush = now
+				r.flushDNS(r.G.Snapshot(now).Config)
 			}
 		case now := <-t.C:
 			r.G.Step(now)
-			last = now
 		case res := <-r.results:
 			r.G.HandleProbe(time.Now(), res)
 		case now := <-cp.C:
