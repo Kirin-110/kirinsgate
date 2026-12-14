@@ -15,7 +15,7 @@ https://{$APP_HOST}:{$HTTPS_PORT} {
 	handle /ip {
 		header Content-Type "text/plain; charset=utf-8"
 		header Cache-Control "no-store"
-		respond "{remote_host}\n" 200
+		respond "{remote_host}" 200
 	}
 
 	handle / {

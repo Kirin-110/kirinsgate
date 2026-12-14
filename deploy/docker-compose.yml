@@ -35,9 +35,7 @@ services:
   coturn:
     image: coturn/coturn:latest
     restart: unless-stopped
-    ports:
-      - "${STUN_PORT:-3478}:3478/udp"
-      - "${STUN_PORT:-3478}:3478/tcp"
+    network_mode: host
     volumes:
       - ./coturn.conf.example:/etc/coturn/turnserver.conf:ro
     command: ["-c", "/etc/coturn/turnserver.conf"]

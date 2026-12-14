@@ -9,4 +9,5 @@ no-dtls
 no-multicast-peers
 no-cli
 no-stdout-log
+simple-log
 log-file=/dev/null
