@@ -21,10 +21,13 @@ Environment variables:
   KG_REPUTATION   Set "1" to enable background download of open Tor/VPN/DROP/IPtoASN lists
 """
 
+import array
 import bisect
+import csv
 import gzip
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -80,6 +83,9 @@ class ReputationDB:
         self.drop_nets = []
         self.asn_starts = []
         self.asn_rows = []  # (start_int, end_int, asn, country, org)
+        self.geo4_starts = array.array("I")
+        self.geo4_ends = array.array("I")
+        self.geo4_ccs = bytearray()  # 2 ASCII bytes per range
         self.loaded = False
 
     def load_from_disk(self):
@@ -130,6 +136,30 @@ class ReputationDB:
             except Exception:
                 pass
 
+        geo_starts = array.array("I")
+        geo_ends = array.array("I")
+        geo_ccs = bytearray()
+        geo_file = DATA_DIR / "dbip-country-lite.csv.gz"
+        if geo_file.exists():
+            try:
+                with gzip.open(geo_file, "rt", encoding="utf-8", errors="ignore") as f:
+                    for row in csv.reader(f):
+                        if len(row) < 3 or ":" in row[0]:
+                            continue
+                        cc = row[2].strip().upper()
+                        if len(cc) != 2 or not cc.isalpha() or cc == "ZZ":
+                            continue
+                        try:
+                            s = int(ipaddress.IPv4Address(row[0]))
+                            e = int(ipaddress.IPv4Address(row[1]))
+                        except ValueError:
+                            continue
+                        geo_starts.append(s)
+                        geo_ends.append(e)
+                        geo_ccs.extend(cc.encode("ascii"))
+            except Exception:
+                pass
+
         with self.lock:
             self.tor_ips = tor
             self.vpn_nets = vpn
@@ -137,7 +167,24 @@ class ReputationDB:
             self.drop_nets = drop
             self.asn_starts = starts
             self.asn_rows = rows
+            self.geo4_starts = geo_starts
+            self.geo4_ends = geo_ends
+            self.geo4_ccs = geo_ccs
             self.loaded = True
+
+    def lookup_country(self, ip_str):
+        """Returns PoP-accurate ISO-3166 country code from DB-IP Country Lite, falling back to IPtoASN."""
+        try:
+            n = int(ipaddress.IPv4Address(ip_str))
+        except ValueError:
+            return ""
+        with self.lock:
+            if self.geo4_starts:
+                idx = bisect.bisect_right(self.geo4_starts, n) - 1
+                if idx >= 0 and self.geo4_starts[idx] <= n <= self.geo4_ends[idx]:
+                    return self.geo4_ccs[idx * 2 : idx * 2 + 2].decode("ascii")
+        _, cc, _ = self.lookup_asn(ip_str)
+        return cc
 
     def lookup_asn(self, ip_str):
         try:
@@ -175,7 +222,8 @@ class ReputationDB:
             if any(addr in net for net in self.dc_nets):
                 flags.append("datacenter")
                 score -= 25
-        asn, cc, org = self.lookup_asn(ip_str)
+        asn, asn_cc, org = self.lookup_asn(ip_str)
+        cc = self.lookup_country(ip_str) or asn_cc
         org_l = org.lower()
         if "datacenter" not in flags and any(k in org_l for k in ("digitalocean", "hetzner", "ovh", "amazon", "aws", "google cloud", "vultr", "linode", "contabo", "oracle")):
             flags.append("hosting")
@@ -205,6 +253,16 @@ REPUTATION_SOURCES = {
 }
 
 
+def dbip_urls():
+    now = datetime.now(timezone.utc)
+    y, m = now.year, now.month
+    py, pm = (y - 1, 12) if m == 1 else (y, m - 1)
+    return [
+        f"https://download.db-ip.com/free/dbip-country-lite-{y}-{m:02d}.csv.gz",
+        f"https://download.db-ip.com/free/dbip-country-lite-{py}-{pm:02d}.csv.gz",
+    ]
+
+
 def reputation_updater_loop():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     rep_db.load_from_disk()
@@ -221,6 +279,19 @@ def reputation_updater_loop():
                     tmp.replace(dst)
             except Exception:
                 pass
+        # DB-IP Country Lite updates monthly (refresh at most weekly)
+        geo_dst = DATA_DIR / "dbip-country-lite.csv.gz"
+        if not geo_dst.exists() or time.time() - geo_dst.stat().st_mtime > 7 * 24 * 3600:
+            for url in dbip_urls():
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "KirinsGate-Cloud/1.0"})
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        tmp = geo_dst.with_suffix(".gz.tmp")
+                        tmp.write_bytes(r.read())
+                        tmp.replace(geo_dst)
+                    break
+                except Exception:
+                    continue
         rep_db.load_from_disk()
         time.sleep(6 * 3600)
 
@@ -613,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith(PREFIX + "/geo/"):
             ip_str = path[len(PREFIX + "/geo/"):].strip("/")
-            _, cc, _ = rep_db.lookup_asn(ip_str)
+            cc = rep_db.lookup_country(ip_str)
             if cc:
                 return self.reply_text(200, cc + "\n")
             return self.reply(404, {"error": "unknown"})

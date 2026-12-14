@@ -26,6 +26,10 @@ class CloudServerTest(unittest.TestCase):
         kg.DATA_DIR.mkdir()
         (kg.DATA_DIR / "tor.txt").write_text("198.51.100.77\n")
         (kg.DATA_DIR / "vpn_ipv4.txt").write_text("203.0.113.0/24\n")
+        import gzip
+        with gzip.open(kg.DATA_DIR / "dbip-country-lite.csv.gz", "wt") as f:
+            f.write("91.197.3.0,91.197.3.255,LV\n")
+            f.write("172.69.188.0,172.69.188.255,LT\n")
         kg.rep_db.load_from_disk()
         kg.conn().close()
 
@@ -61,6 +65,12 @@ class CloudServerTest(unittest.TestCase):
         code, clean = self.req("GET", "/api/reputation?ip=192.0.2.5")
         self.assertEqual(code, 200)
         self.assertEqual(clean["score"], 100)
+
+        # Verify PoP-accurate DB-IP Country Lite lookup
+        with urllib.request.urlopen(self.base + "/api/geo/172.69.188.75", timeout=5) as resp:
+            self.assertEqual(resp.read().decode().strip(), "LT")
+        with urllib.request.urlopen(self.base + "/api/geo/91.197.3.130", timeout=5) as resp:
+            self.assertEqual(resp.read().decode().strip(), "LV")
 
     def test_heartbeat_commands_and_profile_sanitization(self):
         secret = "a" * 64

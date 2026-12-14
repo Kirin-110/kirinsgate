@@ -2,6 +2,8 @@ package netwatch
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"net"
 	"net/netip"
 	"strings"
@@ -44,14 +46,21 @@ func DNSResolver(ctx context.Context) string {
 	return DNSResolverHost(ctx, "whoami.akamai.net")
 }
 
-// DNSResolverHost queries a custom DNS whoami host (e.g. dns.example.org) and
-// returns the outbound public IPv4 of the recursive resolver.
+// DNSResolverHost queries a custom DNS whoami host (e.g. ns1.example.org) and
+// returns the outbound public IPv4 of the recursive resolver. For custom hosts
+// a random nonce label is prepended to prevent recursive resolver caching.
 func DNSResolverHost(ctx context.Context, host string) string {
-	host = strings.TrimSpace(host)
+	host = strings.Trim(strings.TrimSpace(host), ".")
 	if host == "" {
 		host = "whoami.akamai.net"
 	}
-	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	queryHost := host
+	if host != "whoami.akamai.net" {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		queryHost = hex.EncodeToString(b[:]) + "." + host
+	}
+	addrs, err := net.DefaultResolver.LookupHost(ctx, queryHost)
 	if err != nil {
 		return ""
 	}
