@@ -3,6 +3,7 @@ build/
 *.syso
 .DS_Store
 deploy/.env
+MIGRATION_CONFIG.md
 server/*.db
 server/__pycache__/
 server/data/

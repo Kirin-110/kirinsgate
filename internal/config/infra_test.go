@@ -5,38 +5,37 @@ import (
 	"testing"
 )
 
-func TestInfraCustomSubdomains(t *testing.T) {
+func TestInfraTwoSubdomainsCustomPort(t *testing.T) {
 	raw := `
 infra:
   domain: "clean-example.org"
+  https_port: 8443
+  stun_port: 3478
   subdomains:
-    api: "gate"
-    ip: "echo4"
-    ip6: "echo6"
-    dns: "ns-check"
-    stun: "rtc"
+    app: "sync"
+    dns: "ns1"
 `
 	c, err := Parse([]byte(raw))
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
-	if got := c.Infra.EffectiveCloudURL(); got != "https://gate.clean-example.org/api" {
+	if got := c.Infra.EffectiveCloudURL(); got != "https://sync.clean-example.org:8443/api" {
 		t.Fatalf("CloudURL = %q", got)
 	}
-	if got := c.Infra.EffectiveUpdateURL(); got != "https://gate.clean-example.org/api/latest" {
+	if got := c.Infra.EffectiveUpdateURL(); got != "https://sync.clean-example.org:8443/api/latest" {
 		t.Fatalf("UpdateURL = %q", got)
 	}
-	if got := c.Infra.EffectiveDNSHost(); got != "ns-check.clean-example.org" {
+	if got := c.Infra.EffectiveDNSHost(); got != "ns1.clean-example.org" {
 		t.Fatalf("DNSHost = %q", got)
 	}
-	if !slices.Contains(c.EffectiveIPServices(), "https://echo4.clean-example.org") {
-		t.Fatalf("IPServices missing custom subdomain: %v", c.EffectiveIPServices())
+	if !slices.Contains(c.EffectiveIPServices(), "https://sync.clean-example.org:8443/ip") {
+		t.Fatalf("IPServices missing custom /ip endpoint: %v", c.EffectiveIPServices())
 	}
-	if !slices.Contains(c.EffectiveIPv6Services(), "https://echo6.clean-example.org") {
-		t.Fatalf("IPv6Services missing custom subdomain: %v", c.EffectiveIPv6Services())
+	if !slices.Contains(c.EffectiveIPv6Services(), "https://sync.clean-example.org:8443/ip") {
+		t.Fatalf("IPv6Services missing custom /ip endpoint: %v", c.EffectiveIPv6Services())
 	}
 	stuns := c.Infra.EffectiveSTUNServers()
-	if len(stuns) < 2 || stuns[0] != "stun:rtc.clean-example.org:3478" {
+	if len(stuns) < 2 || stuns[0] != "stun:sync.clean-example.org:3478" {
 		t.Fatalf("STUNServers = %v", stuns)
 	}
 }
@@ -45,7 +44,8 @@ func TestInfraExplicitOverrides(t *testing.T) {
 	raw := `
 infra:
   domain: "clean-example.org"
-  cloud_url: "https://custom.other.net/kg"
+  https_port: 8443
+  cloud_url: "https://custom.other.net:2053/kg"
   dns_check_host: "custom-dns.other.net"
   stun_servers: ["custom-stun.other.net:3478"]
 `
@@ -53,7 +53,7 @@ infra:
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
-	if got := c.Infra.EffectiveCloudURL(); got != "https://custom.other.net/kg" {
+	if got := c.Infra.EffectiveCloudURL(); got != "https://custom.other.net:2053/kg" {
 		t.Fatalf("CloudURL override = %q", got)
 	}
 	if got := c.Infra.EffectiveDNSHost(); got != "custom-dns.other.net" {

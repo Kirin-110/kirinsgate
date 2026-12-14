@@ -1,32 +1,23 @@
-# Nginx configuration for Kirins;Gate self-hosted infrastructure (zero access logs).
-# Replace the placeholder server_name values with your chosen custom subdomains.
+# Nginx configuration for Kirins;Gate 2-subdomain stack on a custom HTTPS port (zero access logs).
+# Never touches ports 80 or 443 — safe alongside Xray/Reality/VPN panels!
+# Replace sync.example.org, port 8443, and TLS cert paths with your values.
 
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name ip.example.org ip6.example.org;
+    listen 8443 ssl http2;
+    listen [::]:8443 ssl http2;
+    server_name sync.example.org;
 
-    ssl_certificate     /etc/letsencrypt/live/example.org/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/example.org/privkey.pem;
+    ssl_certificate     /etc/letsencrypt/live/sync.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/sync.example.org/privkey.pem;
 
     access_log off;
 
-    location = / {
+    # IPv4 + IPv6 echo endpoint (client dials tcp4 and tcp6 separately)
+    location = /ip {
         default_type text/plain;
         add_header Cache-Control "no-store";
         return 200 "$remote_addr\n";
     }
-}
-
-server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name api.example.org panel.example.org;
-
-    ssl_certificate     /etc/letsencrypt/live/example.org/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/example.org/privkey.pem;
-
-    access_log off;
 
     location = / {
         return 302 /panel;

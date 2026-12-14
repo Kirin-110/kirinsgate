@@ -256,18 +256,12 @@ func (c *Config) normalize() error {
 	default:
 		c.Language = "auto"
 	}
-	// Preserve default subdomain labels when omitted.
-	if c.Infra.Subdomains.API == "" {
-		c.Infra.Subdomains.API = defaultIfEmpty(BuildSubAPI, "api")
-	}
-	if c.Infra.Subdomains.IP == "" {
-		c.Infra.Subdomains.IP = defaultIfEmpty(BuildSubIP, "ip")
+	// Preserve default 2-subdomain labels when omitted.
+	if c.Infra.Subdomains.App == "" {
+		c.Infra.Subdomains.App = defaultIfEmpty(BuildSubApp, "sync")
 	}
 	if c.Infra.Subdomains.DNS == "" {
-		c.Infra.Subdomains.DNS = defaultIfEmpty(BuildSubDNS, "dns")
-	}
-	if c.Infra.Subdomains.STUN == "" {
-		c.Infra.Subdomains.STUN = defaultIfEmpty(BuildSubSTUN, "stun")
+		c.Infra.Subdomains.DNS = defaultIfEmpty(BuildSubDNS, "ns1")
 	}
 	return nil
 }

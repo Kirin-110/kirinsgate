@@ -27,10 +27,10 @@ Freezes chosen desktop apps, CLI agents, and browser AI tabs the instant your VP
 - **Local Web Panel** (`127.0.0.1`, random token + CSRF/DNS-rebinding protection) with Light/Dark/System themes, Favorites, AI latency tracker, and self-hosted Infrastructure editor.
 - **Ed25519-signed updates** & optional idle auto-updates.
 
-### Optional Self-Hosted Internet Infrastructure (Zero Hardcoded Domains)
-Works 100% locally out of the box. When you want your own infrastructure, point `infra.domain` and **any custom subdomain names** in `config.yaml` (or panel Settings → Self-Hosted Infrastructure):
-- **Telegram bot & interactive remote** (`server/kirinsgate_cloud.py`, stdlib + SQLite): multi-device `/devices`, inline action buttons (`Pause 1h`, `Allow IP`, `Allow country`), `/notify` category toggles, Web Remote Panel & Telegram Mini App (`/panel`), and sanitized cloud profile sync (never stores IPs).
-- **Self-hosted IP echo (`ip.`/`ip6.`), STUN (`coturn`), DNS whoami (`cmd/kg-dns`), Release mirror (`/api/latest`), GeoIP & IP Reputation** (local open lists: Tor Exit List, X4BNet VPN/Datacenter, Spamhaus DROP, IPtoASN).
+### Optional Self-Hosted Internet Infrastructure (2-Subdomain Stack, Zero Hardcoded Domains)
+Works 100% locally out of the box. When you want your own infrastructure, set just **2 customizable subdomains** (`app` + `dns`) in `config.yaml` or panel Settings → Self-Hosted Infrastructure:
+- **Main subdomain (`app`, e.g. `sync.<domain>`):** single HTTPS host serving `/api` (Telegram bot, interactive remote, profile sync without IPs, `/api/latest` mirror, local open-list IP Reputation & GeoIP), `/panel` (Web Remote & Telegram Mini App), `/ip` (IPv4 + IPv6 echo), and `:3478` (`coturn` STUN-only for WebRTC checks).
+- **DNS subdomain (`dns`, e.g. `ns1.<domain>`):** zero-dependency authoritative DNS whoami responder ([`cmd/kg-dns`](cmd/kg-dns/main.go)) on UDP/53 for self-hosted DNS leak checks.
 
 ---
 
@@ -49,16 +49,14 @@ CGO_ENABLED=0 go build -o kg-dns ./cmd/kg-dns
 ```
 
 ### Bake your own default infrastructure into a build (`-ldflags`)
-Anyone hosting builds for friends or a team can inject their own domain, custom subdomain names, and Ed25519 update public key at compile time:
+Anyone hosting builds for friends or a team can inject their own domain, 2 custom subdomain names, custom HTTPS port (never touching 80/443), and Ed25519 update public key at compile time:
 ```bash
 go build -ldflags "\
   -X main.version=0.1.0 \
   -X github.com/Kirin-110/kirinsgate/internal/config.BuildDomain=example.org \
-  -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubAPI=gate \
-  -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubIP=echo4 \
-  -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubIPv6=echo6 \
+  -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubApp=sync \
   -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubDNS=ns1 \
-  -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubSTUN=rtc \
+  -X github.com/Kirin-110/kirinsgate/internal/config.BuildHTTPSPort=8443 \
   -X github.com/Kirin-110/kirinsgate/internal/config.BuildUpdatePubKey=<base64-ed25519-pub>" \
   ./cmd/kirinsgate
 ```
@@ -67,12 +65,11 @@ go build -ldflags "\
 ```yaml
 infra:
   domain: "example.org"
+  https_port: 8443   # set 0 or 443 for standard HTTPS; use 8443 to leave 80/443 untouched
+  stun_port: 3478
   subdomains:
-    api: "gate"
-    ip: "echo4"
-    ip6: "echo6"
+    app: "sync"
     dns: "ns1"
-    stun: "rtc"
 ```
 Verify resolved endpoints anytime with:
 ```bash

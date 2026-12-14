@@ -1,36 +1,45 @@
 package config
 
-import "strings"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
-// Build-time defaults injectable via -ldflags "-X github.com/Kirin-110/kirinsgate/internal/config.BuildDomain=example.org ...".
-// Empty by default so public builds never phone home to any hardcoded private domain.
+// Build-time defaults injectable via -ldflags:
+//   -X github.com/Kirin-110/kirinsgate/internal/config.BuildDomain=example.org
+//   -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubApp=sync
+//   -X github.com/Kirin-110/kirinsgate/internal/config.BuildSubDNS=ns1
+//   -X github.com/Kirin-110/kirinsgate/internal/config.BuildHTTPSPort=8443
+// Empty BuildDomain by default so public builds never phone home to any private server.
 var (
 	BuildDomain       = ""
-	BuildSubAPI       = "api"
-	BuildSubIP        = "ip"
-	BuildSubIPv6      = ""
-	BuildSubDNS       = "dns"
-	BuildSubSTUN      = "stun"
+	BuildSubApp       = "sync"
+	BuildSubDNS       = "ns1"
+	BuildHTTPSPort    = ""
+	BuildSTUNPort     = ""
 	BuildCloudURL     = ""
 	BuildUpdateURL    = ""
 	BuildUpdatePubKey = ""
 	BuildGitHubRepo   = "Kirin-110/kirinsgate"
 )
 
-// Subdomains lets each self-hoster pick arbitrary subdomain names (avoiding keywords like vpn/bypass).
+// Subdomains defines the 2 customizable subdomains used by a self-hosted Kirins;Gate deployment:
+//   - App: single host serving /api (cloud/bot), /panel (web remote), /ip (IPv4/IPv6 echo), and STUN
+//   - DNS: delegated host running kg-dns authoritative whoami responder (UDP/53)
 type Subdomains struct {
-	API  string `yaml:"api" json:"api"`
-	IP   string `yaml:"ip" json:"ip"`
-	IPv6 string `yaml:"ip6" json:"ip6"`
-	DNS  string `yaml:"dns" json:"dns"`
-	STUN string `yaml:"stun" json:"stun"`
+	App string `yaml:"app" json:"app"`
+	DNS string `yaml:"dns" json:"dns"`
 }
 
 // Infra configures self-hosted internet infrastructure. Setting Domain derives all endpoints
-// using Subdomains; any explicit URL/host field overrides the derived value.
+// across 2 subdomains (App + DNS); HTTPSPort lets you host without touching ports 80/443.
+// Any explicit URL/host field overrides the derived value.
 type Infra struct {
 	Domain       string     `yaml:"domain" json:"domain"`
 	Subdomains   Subdomains `yaml:"subdomains" json:"subdomains"`
+	HTTPSPort    int        `yaml:"https_port" json:"https_port"`
+	STUNPort     int        `yaml:"stun_port" json:"stun_port"`
 	CloudURL     string     `yaml:"cloud_url" json:"cloud_url"`
 	UpdateURL    string     `yaml:"update_url" json:"update_url"`
 	UpdatePubKey string     `yaml:"update_pubkey" json:"update_pubkey"`
@@ -39,16 +48,23 @@ type Infra struct {
 	STUNServers  []string   `yaml:"stun_servers" json:"stun_servers"`
 }
 
+func parsePort(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
 func DefaultInfra() Infra {
 	return Infra{
 		Domain: strings.TrimSpace(BuildDomain),
 		Subdomains: Subdomains{
-			API:  defaultIfEmpty(BuildSubAPI, "api"),
-			IP:   defaultIfEmpty(BuildSubIP, "ip"),
-			IPv6: strings.TrimSpace(BuildSubIPv6),
-			DNS:  defaultIfEmpty(BuildSubDNS, "dns"),
-			STUN: defaultIfEmpty(BuildSubSTUN, "stun"),
+			App: defaultIfEmpty(BuildSubApp, "sync"),
+			DNS: defaultIfEmpty(BuildSubDNS, "ns1"),
 		},
+		HTTPSPort:    parsePort(BuildHTTPSPort),
+		STUNPort:     parsePort(BuildSTUNPort),
 		CloudURL:     strings.TrimSpace(BuildCloudURL),
 		UpdateURL:    strings.TrimSpace(BuildUpdateURL),
 		UpdatePubKey: strings.TrimSpace(BuildUpdatePubKey),
@@ -76,13 +92,30 @@ func cleanHost(sub, domain string) string {
 	return sub + "." + domain
 }
 
+// AppHost returns the resolved main subdomain FQDN (<app>.<domain>), or "".
+func (in Infra) AppHost() string {
+	return cleanHost(defaultIfEmpty(in.Subdomains.App, "sync"), in.Domain)
+}
+
+// AppOrigin returns https://<app>.<domain> (or https://<app>.<domain>:<port> when HTTPSPort is non-443).
+func (in Infra) AppOrigin() string {
+	h := in.AppHost()
+	if h == "" {
+		return ""
+	}
+	if in.HTTPSPort > 0 && in.HTTPSPort != 443 && in.HTTPSPort <= 65535 {
+		return fmt.Sprintf("https://%s:%d", h, in.HTTPSPort)
+	}
+	return "https://" + h
+}
+
 // EffectiveCloudURL returns the active cloud API base URL, or "" if no cloud server is configured.
 func (in Infra) EffectiveCloudURL() string {
 	if u := strings.TrimRight(strings.TrimSpace(in.CloudURL), "/"); u != "" {
 		return u
 	}
-	if h := cleanHost(defaultIfEmpty(in.Subdomains.API, "api"), in.Domain); h != "" {
-		return "https://" + h + "/api"
+	if orig := in.AppOrigin(); orig != "" {
+		return orig + "/api"
 	}
 	return ""
 }
@@ -103,7 +136,7 @@ func (in Infra) EffectiveDNSHost() string {
 	if h := strings.TrimSpace(in.DNSCheckHost); h != "" {
 		return h
 	}
-	if h := cleanHost(defaultIfEmpty(in.Subdomains.DNS, "dns"), in.Domain); h != "" {
+	if h := cleanHost(defaultIfEmpty(in.Subdomains.DNS, "ns1"), in.Domain); h != "" {
 		return h
 	}
 	return "whoami.akamai.net"
@@ -124,8 +157,12 @@ func (in Infra) EffectiveSTUNServers() []string {
 		}
 		return out
 	}
-	if h := cleanHost(defaultIfEmpty(in.Subdomains.STUN, "stun"), in.Domain); h != "" {
-		out = append(out, "stun:"+h+":3478")
+	if h := in.AppHost(); h != "" {
+		port := in.STUNPort
+		if port <= 0 || port > 65535 {
+			port = 3478
+		}
+		out = append(out, fmt.Sprintf("stun:%s:%d", h, port))
 	}
 	out = append(out, "stun:stun.l.google.com:19302")
 	return out
@@ -147,11 +184,11 @@ func (in Infra) EffectiveGeoServices() []string {
 	return defaults
 }
 
-// EffectiveIPServices prepends the user's self-hosted IP endpoint (if Infra.Domain is set) to services.
+// EffectiveIPServices prepends https://<app>.<domain>[:<port>]/ip to ip_services.
 func (c *Config) EffectiveIPServices() []string {
 	out := append([]string(nil), c.IPServices...)
-	if h := cleanHost(defaultIfEmpty(c.Infra.Subdomains.IP, "ip"), c.Infra.Domain); h != "" {
-		u := "https://" + h
+	if orig := c.Infra.AppOrigin(); orig != "" {
+		u := orig + "/ip"
 		if !containsStr(out, u) {
 			out = append([]string{u}, out...)
 		}
@@ -159,15 +196,11 @@ func (c *Config) EffectiveIPServices() []string {
 	return out
 }
 
-// EffectiveIPv6Services prepends the user's self-hosted IPv6 endpoint (if Infra.Domain is set) to ipv6_services.
+// EffectiveIPv6Services prepends https://<app>.<domain>[:<port>]/ip to ipv6_services.
 func (c *Config) EffectiveIPv6Services() []string {
 	out := append([]string(nil), c.IPv6Services...)
-	sub := strings.TrimSpace(c.Infra.Subdomains.IPv6)
-	if sub == "" {
-		sub = defaultIfEmpty(c.Infra.Subdomains.IP, "ip")
-	}
-	if h := cleanHost(sub, c.Infra.Domain); h != "" {
-		u := "https://" + h
+	if orig := c.Infra.AppOrigin(); orig != "" {
+		u := orig + "/ip"
 		if !containsStr(out, u) {
 			out = append([]string{u}, out...)
 		}

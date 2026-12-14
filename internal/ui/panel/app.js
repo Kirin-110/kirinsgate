@@ -472,14 +472,13 @@ function settings() {
     <div class="hint">${t("infra_hint")}</div>
     <div class="infra-grid">
       <label>${t("infra_domain")}<input id="infDomain" value="${esc(inf.domain || "")}" placeholder="example.org"></label>
-      <label>API subdomain<input id="infSubAPI" value="${esc(subs.api || "api")}" placeholder="api"></label>
-      <label>IPv4 subdomain<input id="infSubIP" value="${esc(subs.ip || "ip")}" placeholder="ip"></label>
-      <label>IPv6 subdomain<input id="infSubIP6" value="${esc(subs.ip6 || "")}" placeholder="(same as IPv4)"></label>
-      <label>DNS subdomain<input id="infSubDNS" value="${esc(subs.dns || "dns")}" placeholder="dns"></label>
-      <label>STUN subdomain<input id="infSubSTUN" value="${esc(subs.stun || "stun")}" placeholder="stun"></label>
-      <label>${t("infra_cloud")}<input id="infCloud" value="${esc(inf.cloud_url || "")}" placeholder="https://api.example.org/api"></label>
-      <label>${t("infra_update")}<input id="infUpdate" value="${esc(inf.update_url || "")}" placeholder="https://api.example.org/api/latest"></label>
-      <label>${t("infra_dns")}<input id="infDNSHost" value="${esc(inf.dns_check_host || "")}" placeholder="whoami.akamai.net"></label>
+      <label>Main subdomain (API / Panel / IP / STUN)<input id="infSubApp" value="${esc(subs.app || "sync")}" placeholder="sync"></label>
+      <label>DNS subdomain (kg-dns)<input id="infSubDNS" value="${esc(subs.dns || "ns1")}" placeholder="ns1"></label>
+      <label>HTTPS port (0 = 443, e.g. 8443)<input id="infHTTPSPort" type="number" min="0" max="65535" value="${inf.https_port || 0}"></label>
+      <label>STUN port (0 = 3478)<input id="infSTUNPort" type="number" min="0" max="65535" value="${inf.stun_port || 0}"></label>
+      <label>${t("infra_cloud")}<input id="infCloud" value="${esc(inf.cloud_url || "")}" placeholder="https://sync.example.org:8443/api"></label>
+      <label>${t("infra_update")}<input id="infUpdate" value="${esc(inf.update_url || "")}" placeholder="https://sync.example.org:8443/api/latest"></label>
+      <label>${t("infra_dns")}<input id="infDNSHost" value="${esc(inf.dns_check_host || "")}" placeholder="ns1.example.org"></label>
       <label>${t("infra_pubkey")}<input id="infPubKey" value="${esc(inf.update_pubkey || "")}" placeholder="base64 Ed25519 key"></label>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn primary" id="infSave">${t("infra_save")}</button></div>
@@ -638,12 +637,11 @@ document.addEventListener("click", async (e) => {
     const inf = {
       domain: document.getElementById("infDomain").value.trim(),
       subdomains: {
-        api: document.getElementById("infSubAPI").value.trim() || "api",
-        ip: document.getElementById("infSubIP").value.trim() || "ip",
-        ip6: document.getElementById("infSubIP6").value.trim(),
-        dns: document.getElementById("infSubDNS").value.trim() || "dns",
-        stun: document.getElementById("infSubSTUN").value.trim() || "stun",
+        app: document.getElementById("infSubApp").value.trim() || "sync",
+        dns: document.getElementById("infSubDNS").value.trim() || "ns1",
       },
+      https_port: +document.getElementById("infHTTPSPort").value || 0,
+      stun_port: +document.getElementById("infSTUNPort").value || 0,
       cloud_url: document.getElementById("infCloud").value.trim(),
       update_url: document.getElementById("infUpdate").value.trim(),
       dns_check_host: document.getElementById("infDNSHost").value.trim(),

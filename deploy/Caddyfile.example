@@ -1,29 +1,28 @@
-# Caddy v2 configuration for Kirins;Gate self-hosted infrastructure.
-# Automatic HTTPS via Let's Encrypt, zero access logs.
-# Replace hostnames or run via docker-compose.yml with deploy/.env.
+# Caddy v2 configuration for Kirins;Gate 2-subdomain stack on a custom HTTPS port.
+# Does NOT bind port 80 or 443 at all (auto_https disabled; uses your DNS-01 / existing TLS cert).
 
-{$IP_HOST}, {$IP6_HOST} {
-	log {
-		output discard
-	}
-	header {
-		Content-Type "text/plain; charset=utf-8"
-		Cache-Control "no-store"
-	}
-	respond "{remote_host}\n" 200
+{
+	auto_https off
+	admin off
 }
 
-{$API_HOST} {
+https://{$APP_HOST}:{$HTTPS_PORT} {
+	tls /certs/fullchain.pem /certs/privkey.pem
 	log {
 		output discard
 	}
-	reverse_proxy kirinsgate-cloud:8095
-}
 
-{$PANEL_HOST} {
-	log {
-		output discard
+	handle /ip {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "no-store"
+		respond "{remote_host}\n" 200
 	}
-	redir / /panel 302
-	reverse_proxy kirinsgate-cloud:8095
+
+	handle / {
+		redir /panel 302
+	}
+
+	handle {
+		reverse_proxy kirinsgate-cloud:8095
+	}
 }

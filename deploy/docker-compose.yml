@@ -1,15 +1,17 @@
 services:
+  # Lightweight TLS terminator on custom HTTPS_PORT (default 8443).
+  # NEVER binds port 80 or 443! Uses your existing/DNS-01 certificate mounted read-only.
+  # If you already run Nginx on the VPS, you can skip caddy and add deploy/nginx.conf.example instead.
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
     env_file: .env
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTPS_PORT:-8443}:${HTTPS_PORT:-8443}"
     volumes:
       - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - "${TLS_CERT_PATH}:/certs/fullchain.pem:ro"
+      - "${TLS_KEY_PATH}:/certs/privkey.pem:ro"
     depends_on:
       - kirinsgate-cloud
 
@@ -17,12 +19,14 @@ services:
     image: python:3.12-slim
     restart: unless-stopped
     env_file: .env
+    ports:
+      - "127.0.0.1:8095:8095"
     environment:
       KG_BIND: "0.0.0.0"
       KG_PORT: "8095"
       KG_DB: "/state/kirinsgate.db"
       KG_DATA_DIR: "/state/data"
-      KG_PANEL_URL: "https://${PANEL_HOST}/panel"
+      KG_PANEL_URL: "https://${APP_HOST}:${HTTPS_PORT:-8443}/panel"
     volumes:
       - ../server:/app:ro
       - cloud_state:/state
@@ -31,24 +35,22 @@ services:
   coturn:
     image: coturn/coturn:latest
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "${STUN_PORT:-3478}:3478/udp"
+      - "${STUN_PORT:-3478}:3478/tcp"
     volumes:
       - ./coturn.conf.example:/etc/coturn/turnserver.conf:ro
     command: ["-c", "/etc/coturn/turnserver.conf"]
 
-  # Optional: authoritative DNS whoami server (requires free UDP/53 and NS delegation for DNS_HOST).
   kg-dns:
     image: golang:1.24-alpine
-    profiles: ["dns"]
     restart: unless-stopped
     ports:
-      - "53:5353/udp"
+      - "${DNS_BIND_IP:-0.0.0.0}:53:5353/udp"
     volumes:
       - ../:/src:ro
     working_dir: /src
     command: ["go", "run", "./cmd/kg-dns", "-listen", ":5353"]
 
 volumes:
-  caddy_data:
-  caddy_config:
   cloud_state:
