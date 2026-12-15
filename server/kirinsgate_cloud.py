@@ -9,9 +9,11 @@ Privacy design:
 - IP reputation and GeoIP run locally against downloaded open blocklists/IPtoASN without forwarding queries.
 
 Environment variables:
-  KG_BOT_TOKEN    Telegram bot token from @BotFather (empty = bot disabled)
-  KG_OWNER_CHAT   Optional Telegram chat_id allowed to call /stats
-  KG_DB           Path to SQLite file (default ./kirinsgate.db)
+  KG_BOT_TOKEN        Telegram bot token from @BotFather (empty = bot disabled)
+  KG_OWNER_CHAT       Optional Telegram chat_id allowed to call /stats, /diag, /issues and receive critical alerts
+  KG_TELEMETRY_TOKEN  Optional shared token required in X-KirinsGate-Telemetry-Token for POST /api/telemetry
+  KG_ADMIN_TOKEN      Optional admin token required for GET /api/admin/diag and GET /api/admin/issues
+  KG_DB               Path to SQLite file (default ./kirinsgate.db)
   KG_DATA_DIR     Directory for cached open IP reputation/ASN lists (default ./data)
   KG_PORT         Listen port on 127.0.0.1 (default 8095)
   KG_BIND         Listen address (default 127.0.0.1; set 0.0.0.0 inside Docker)
@@ -38,12 +40,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TOKEN = os.environ.get("KG_BOT_TOKEN", "").strip()
 OWNER = os.environ.get("KG_OWNER_CHAT", "").strip()
+TELEMETRY_TOKEN = os.environ.get("KG_TELEMETRY_TOKEN", "").strip()
+ADMIN_TOKEN = os.environ.get("KG_ADMIN_TOKEN", "").strip()
 DB = os.environ.get("KG_DB", "kirinsgate.db")
 DATA_DIR = Path(os.environ.get("KG_DATA_DIR", "data"))
 BIND = os.environ.get("KG_BIND", "127.0.0.1")
@@ -56,7 +60,13 @@ ENABLE_REPUTATION = os.environ.get("KG_REPUTATION", "0") == "1"
 CODE_TTL = 15 * 60
 SEND_LIMIT = 40
 PANEL_TOKEN_TTL = 24 * 3600
+TELEMETRY_RATE_LIMIT = 60
+TELEMETRY_MAX_ROWS = 10000
+TELEMETRY_RETENTION_DAYS = 30
+CRITICAL_ALERT_COOLDOWN = 5 * 60
 OSES = {"windows", "linux", "darwin"}
+SEVERITIES = {"critical", "warn", "info"}
+STRIP_IP_KEYS = {"ip", "ip6", "ipv4", "ipv6"}
 NOTIFY_CATS = ("vpn", "leaks", "remote", "weekly")
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -70,6 +80,8 @@ heartbeats = {}     # secret_hash -> {"updated": ts, "data": {...}}
 cmd_queues = {}     # secret_hash -> [RemoteCommand, ...]
 panel_tokens = {}   # token -> (chat_id, expires_at)
 latest_cache = {"at": 0.0, "data": None}
+telemetry_rates = {}          # hwid -> [timestamps]
+critical_alert_cooldowns = {} # (hwid, event) -> last_sent_ts
 
 
 # ---- Open-list IP Reputation & GeoIP (local in-memory, zero external lookup per IP) ----
@@ -304,6 +316,38 @@ def conn():
     c.execute("CREATE TABLE IF NOT EXISTS chats (secret TEXT PRIMARY KEY, chat INTEGER, lang TEXT, created TEXT, device TEXT DEFAULT '', os TEXT DEFAULT '')")
     c.execute("CREATE TABLE IF NOT EXISTS profiles (chat INTEGER PRIMARY KEY, body TEXT, updated TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS notify_prefs (chat INTEGER PRIMARY KEY, prefs TEXT)")
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS telemetry_devices (
+            hwid TEXT PRIMARY KEY,
+            device TEXT,
+            os TEXT,
+            arch TEXT,
+            version TEXT,
+            apps TEXT,
+            last_seen TEXT,
+            total_events INTEGER DEFAULT 0,
+            critical_events INTEGER DEFAULT 0
+        )"""
+    )
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS telemetry_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT,
+            hwid TEXT,
+            device TEXT,
+            os TEXT,
+            version TEXT,
+            severity TEXT,
+            event TEXT,
+            reason TEXT,
+            country TEXT,
+            react_ms INTEGER,
+            payload TEXT
+        )"""
+    )
+    c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_events_ts ON telemetry_events(ts)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_events_hwid ON telemetry_events(hwid)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_events_sev ON telemetry_events(severity)")
     # Migrate existing table if upgraded from older schema
     cols = {row[1] for row in c.execute("PRAGMA table_info(chats)").fetchall()}
     if "device" not in cols:
@@ -443,6 +487,357 @@ def stats_text():
     return "\n".join(lines)
 
 
+def strip_ip_fields(obj):
+    """Recursively remove any raw IP keys from incoming telemetry JSON."""
+    if isinstance(obj, dict):
+        return {
+            k: strip_ip_fields(v)
+            for k, v in obj.items()
+            if str(k).lower() not in STRIP_IP_KEYS
+        }
+    if isinstance(obj, list):
+        return [strip_ip_fields(v) for v in obj]
+    return obj
+
+
+def sanitize_telemetry_event(raw):
+    if not isinstance(raw, dict):
+        return None
+    d = strip_ip_fields(raw)
+    hwid = str(d.get("hwid", "")).strip()[:64]
+    event = str(d.get("event", "")).strip()[:64]
+    if len(hwid) < 8 or not event:
+        return None
+    sev = str(d.get("severity", "info")).strip().lower()
+    if sev not in SEVERITIES:
+        sev = "info"
+    device = str(d.get("device", "")).strip()[:64]
+    os_name = str(d.get("os", "")).strip()[:24]
+    arch = str(d.get("arch", "")).strip()[:24]
+    version = str(d.get("version", "")).strip()[:32]
+    reason = str(d.get("reason", "")).strip()[:400]
+    country = str(d.get("country", "")).strip().upper()[:8]
+    if len(country) != 2 or not country.isalpha():
+        country = ""
+    try:
+        react_ms = max(0, int(d.get("react_ms", 0) or 0))
+    except (TypeError, ValueError):
+        react_ms = 0
+    ts = str(d.get("ts", "")).strip()[:40]
+    if not ts:
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    apps = [str(a).strip()[:40] for a in (d.get("apps") or []) if isinstance(a, str) and a.strip()][:40]
+    expected_countries = [
+        str(cc).strip().upper()
+        for cc in (d.get("expected_countries") or [])
+        if isinstance(cc, str) and len(cc.strip()) == 2 and cc.strip().isalpha()
+    ][:40]
+    guard_state = str(d.get("guard_state", "")).strip()[:24]
+    counters_raw = d.get("counters") if isinstance(d.get("counters"), dict) else {}
+    counters = {
+        "freezes": int(counters_raw.get("freezes", 0) or 0),
+        "saves": int(counters_raw.get("saves", 0) or 0),
+        "blocks": int(counters_raw.get("blocks", 0) or 0),
+        "killed": int(counters_raw.get("killed", 0) or 0),
+        "frozen_seconds": float(counters_raw.get("frozen_seconds", 0) or 0),
+    }
+    log_tail = [str(line)[:240] for line in (d.get("log_tail") or []) if isinstance(line, str)][:15]
+    payload = {
+        "hwid": hwid,
+        "device": device,
+        "os": os_name,
+        "arch": arch,
+        "version": version,
+        "apps": apps,
+        "severity": sev,
+        "event": event,
+        "reason": reason,
+        "country": country,
+        "expected_countries": expected_countries,
+        "guard_state": guard_state,
+        "react_ms": react_ms,
+        "counters": counters,
+        "log_tail": log_tail,
+        "ts": ts,
+    }
+    return payload
+
+
+def prune_telemetry(c):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=TELEMETRY_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    c.execute("DELETE FROM telemetry_events WHERE ts < ?", (cutoff,))
+    cnt = c.execute("SELECT COUNT(*) FROM telemetry_events").fetchone()[0]
+    if cnt > TELEMETRY_MAX_ROWS:
+        c.execute(
+            "DELETE FROM telemetry_events WHERE id NOT IN (SELECT id FROM telemetry_events ORDER BY id DESC LIMIT ?)",
+            (TELEMETRY_MAX_ROWS,),
+        )
+
+
+def maybe_alert_owner_critical(ev: dict):
+    if ev.get("severity") != "critical" or not TOKEN or not OWNER:
+        return
+    now = time.time()
+    key = (ev["hwid"], ev["event"])
+    with state_lock:
+        last = critical_alert_cooldowns.get(key, 0.0)
+        if now - last < CRITICAL_ALERT_COOLDOWN:
+            return
+        critical_alert_cooldowns[key] = now
+    short_id = ev["hwid"][:8]
+    meta = f"{ev.get('os') or '?'}/{ev.get('arch') or '?'} v{ev.get('version') or '?'}"
+    extra_parts = []
+    if ev.get("country"):
+        extra_parts.append(f"country={ev['country']}")
+    if ev.get("guard_state"):
+        extra_parts.append(f"guard={ev['guard_state']}")
+    if ev.get("react_ms"):
+        extra_parts.append(f"react={ev['react_ms']}ms")
+    lines = [
+        "Kirins;Gate CRITICAL",
+        f"Device: {ev.get('device') or 'PC'} ({short_id}) | {meta}",
+        f"Event: {ev['event']}",
+    ]
+    if ev.get("reason"):
+        lines.append(f"Reason: {ev['reason']}")
+    if extra_parts:
+        lines.append(" | ".join(extra_parts))
+    try:
+        tg("sendMessage", chat_id=OWNER, text="\n".join(lines))
+    except Exception:
+        pass
+
+
+def ingest_telemetry_events(raw_events: list):
+    now = time.time()
+    accepted = 0
+    rate_limited = 0
+    alerts = []
+    with db_lock, conn() as c:
+        for raw in raw_events[:50]:
+            ev = sanitize_telemetry_event(raw)
+            if not ev:
+                continue
+            hwid = ev["hwid"]
+            with state_lock:
+                recent = [t for t in telemetry_rates.get(hwid, []) if now - t < 3600]
+                if len(recent) >= TELEMETRY_RATE_LIMIT:
+                    telemetry_rates[hwid] = recent
+                    rate_limited += 1
+                    continue
+                recent.append(now)
+                telemetry_rates[hwid] = recent
+            crit_inc = 1 if ev["severity"] == "critical" else 0
+            c.execute(
+                """INSERT INTO telemetry_devices (hwid, device, os, arch, version, apps, last_seen, total_events, critical_events)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                   ON CONFLICT(hwid) DO UPDATE SET
+                     device = excluded.device,
+                     os = excluded.os,
+                     arch = excluded.arch,
+                     version = excluded.version,
+                     apps = excluded.apps,
+                     last_seen = excluded.last_seen,
+                     total_events = telemetry_devices.total_events + 1,
+                     critical_events = telemetry_devices.critical_events + excluded.critical_events""",
+                (
+                    hwid,
+                    ev["device"],
+                    ev["os"],
+                    ev["arch"],
+                    ev["version"],
+                    json.dumps(ev["apps"], ensure_ascii=False),
+                    ev["ts"],
+                    crit_inc,
+                ),
+            )
+            c.execute(
+                """INSERT INTO telemetry_events (ts, hwid, device, os, version, severity, event, reason, country, react_ms, payload)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    ev["ts"],
+                    hwid,
+                    ev["device"],
+                    ev["os"],
+                    ev["version"],
+                    ev["severity"],
+                    ev["event"],
+                    ev["reason"],
+                    ev["country"],
+                    ev["react_ms"],
+                    json.dumps(ev, ensure_ascii=False),
+                ),
+            )
+            accepted += 1
+            if ev["severity"] == "critical":
+                alerts.append(ev)
+        if accepted > 0:
+            prune_telemetry(c)
+    for ev in alerts:
+        maybe_alert_owner_critical(ev)
+    return accepted, rate_limited
+
+
+def get_admin_diag():
+    now_utc = datetime.now(timezone.utc)
+    cut_24h = (now_utc - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cut_7d = (now_utc - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with db_lock, conn() as c:
+        dev_rows = c.execute(
+            """SELECT hwid, device, os, arch, version, apps, last_seen, total_events, critical_events
+               FROM telemetry_devices ORDER BY last_seen DESC LIMIT 100"""
+        ).fetchall()
+        top_24h = c.execute(
+            """SELECT event, severity, COUNT(*) AS n FROM telemetry_events
+               WHERE ts >= ? GROUP BY event, severity ORDER BY n DESC LIMIT 15""",
+            (cut_24h,),
+        ).fetchall()
+        top_7d = c.execute(
+            """SELECT event, severity, COUNT(*) AS n FROM telemetry_events
+               WHERE ts >= ? GROUP BY event, severity ORDER BY n DESC LIMIT 15""",
+            (cut_7d,),
+        ).fetchall()
+        ev_24h = c.execute("SELECT COUNT(*) FROM telemetry_events WHERE ts >= ?", (cut_24h,)).fetchone()[0]
+        crit_24h = c.execute(
+            "SELECT COUNT(*) FROM telemetry_events WHERE ts >= ? AND severity = 'critical'", (cut_24h,)
+        ).fetchone()[0]
+        ev_7d = c.execute("SELECT COUNT(*) FROM telemetry_events WHERE ts >= ?", (cut_7d,)).fetchone()[0]
+        crit_7d = c.execute(
+            "SELECT COUNT(*) FROM telemetry_events WHERE ts >= ? AND severity = 'critical'", (cut_7d,)
+        ).fetchone()[0]
+
+    devices = []
+    for r in dev_rows:
+        try:
+            apps = json.loads(r[5]) if r[5] else []
+        except Exception:
+            apps = []
+        devices.append({
+            "hwid": r[0],
+            "device": r[1],
+            "os": r[2],
+            "arch": r[3],
+            "version": r[4],
+            "apps": apps,
+            "last_seen": r[6],
+            "total_events": r[7],
+            "critical_events": r[8],
+        })
+    return {
+        "devices": devices,
+        "top_events_24h": [{"event": e, "severity": s, "count": n} for e, s, n in top_24h],
+        "top_events_7d": [{"event": e, "severity": s, "count": n} for e, s, n in top_7d],
+        "totals": {
+            "devices": len(devices),
+            "events_24h": ev_24h,
+            "critical_24h": crit_24h,
+            "events_7d": ev_7d,
+            "critical_7d": crit_7d,
+        },
+    }
+
+
+def get_admin_issues(hwid_prefix="", severity="", event="", limit=50):
+    limit = max(1, min(int(limit or 50), 200))
+    clauses = []
+    params = []
+    if hwid_prefix:
+        clauses.append("hwid LIKE ?")
+        params.append(hwid_prefix.strip()[:64] + "%")
+    if severity:
+        clauses.append("severity = ?")
+        params.append(severity.strip().lower())
+    if event:
+        clauses.append("event = ?")
+        params.append(event.strip()[:64])
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(limit)
+    with db_lock, conn() as c:
+        rows = c.execute(
+            f"""SELECT id, ts, hwid, device, os, version, severity, event, reason, country, react_ms, payload
+                FROM telemetry_events {where} ORDER BY id DESC LIMIT ?""",
+            params,
+        ).fetchall()
+    out = []
+    for r in rows:
+        try:
+            payload = json.loads(r[11]) if r[11] else {}
+        except Exception:
+            payload = {}
+        out.append({
+            "id": r[0],
+            "ts": r[1],
+            "hwid": r[2],
+            "device": r[3],
+            "os": r[4],
+            "version": r[5],
+            "severity": r[6],
+            "event": r[7],
+            "reason": r[8],
+            "country": r[9],
+            "react_ms": r[10],
+            "payload": payload,
+        })
+    return out
+
+
+def diag_text():
+    d = get_admin_diag()
+    tot = d["totals"]
+    lines = [
+        f"Kirins;Gate Diagnostics: {tot['devices']} devices | 24h: {tot['events_24h']} ({tot['critical_24h']} crit) | 7d: {tot['events_7d']} ({tot['critical_7d']} crit)"
+    ]
+    if d["devices"]:
+        lines.append("\nDevices:")
+        for dev in d["devices"][:20]:
+            short_id = dev["hwid"][:8]
+            seen = (dev["last_seen"] or "")[:16].replace("T", " ")
+            lines.append(
+                f"• {short_id} {dev['device'] or 'PC'} ({dev['os'] or '?'} v{dev['version'] or '?'}) — {seen} | ev:{dev['total_events']} crit:{dev['critical_events']}"
+            )
+    else:
+        lines.append("\nNo diagnostic devices reported yet.")
+    if d["top_events_7d"]:
+        lines.append("\nTop events (7d):")
+        for item in d["top_events_7d"][:10]:
+            lines.append(f"• [{item['severity']}] {item['event']}: {item['count']}")
+    return "\n".join(lines)[:3900]
+
+
+def issues_text(arg=""):
+    arg = (arg or "").strip()
+    sev = ""
+    hwid_prefix = ""
+    if arg.lower() in SEVERITIES:
+        sev = arg.lower()
+    elif arg:
+        hwid_prefix = arg
+    rows = get_admin_issues(hwid_prefix=hwid_prefix, severity=sev, limit=12)
+    if not rows:
+        return "No matching diagnostic issues."
+    header = "Recent diagnostic issues"
+    if sev:
+        header += f" (severity={sev})"
+    elif hwid_prefix:
+        header += f" (hwid={hwid_prefix})"
+    lines = [header + ":"]
+    for it in rows:
+        ts = (it["ts"] or "")[5:16].replace("T", " ")
+        short_id = (it["hwid"] or "")[:8]
+        parts = [f"{ts} {short_id} {it['device'] or 'PC'} [{it['severity']}] {it['event']}"]
+        if it["reason"]:
+            parts.append(it["reason"][:100])
+        meta = []
+        if it["country"]:
+            meta.append(it["country"])
+        if it["react_ms"]:
+            meta.append(f"{it['react_ms']}ms")
+        if meta:
+            parts.append("(" + ", ".join(meta) + ")")
+        lines.append("• " + " — ".join(parts))
+    return "\n".join(lines)[:3900]
+
+
 def build_inline_keyboard(secret_hash: str, buttons: list, lang: str):
     if not buttons:
         return None
@@ -572,6 +967,10 @@ def handle_message(chat, body, lang):
         tg("sendMessage", chat_id=chat, text=f"chat id: {chat}")
     elif body == "/stats" and OWNER and str(chat) == OWNER:
         tg("sendMessage", chat_id=chat, text=stats_text())
+    elif body == "/diag" and OWNER and str(chat) == OWNER:
+        tg("sendMessage", chat_id=chat, text=diag_text())
+    elif (body == "/issues" or body.startswith("/issues ")) and OWNER and str(chat) == OWNER:
+        tg("sendMessage", chat_id=chat, text=issues_text(body[7:].strip()))
     else:
         tg("sendMessage", chat_id=chat, text=text(lang, "hello"), disable_web_page_preview=True)
 
@@ -637,12 +1036,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def body(self):
-        n = min(int(self.headers.get("Content-Length") or 0), 32768)
+    def body(self, max_bytes=32768):
+        n = min(int(self.headers.get("Content-Length") or 0), max_bytes)
         try:
             return json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return {}
+
+    def admin_auth(self):
+        if not ADMIN_TOKEN:
+            return False, 403, "admin api disabled"
+        tok = (self.headers.get("X-Admin-Token") or "").strip()
+        if not tok:
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                tok = auth[7:].strip()
+        if not tok:
+            return False, 401, "unauthorized"
+        if not hmac.compare_digest(tok, ADMIN_TOKEN):
+            return False, 403, "forbidden"
+        return True, 200, ""
 
     def secret(self):
         s = self.headers.get("X-KirinsGate-Secret", "")
@@ -715,6 +1128,25 @@ class Handler(BaseHTTPRequestHandler):
                 prow = c.execute("SELECT body FROM profiles WHERE chat = ?", (row[0],)).fetchone()
             return self.reply(200, json.loads(prow[0]) if prow else {})
 
+        if path == PREFIX + "/admin/diag":
+            ok, code, msg = self.admin_auth()
+            if not ok:
+                return self.reply(code, {"error": msg})
+            return self.reply(200, get_admin_diag())
+
+        if path == PREFIX + "/admin/issues":
+            ok, code, msg = self.admin_auth()
+            if not ok:
+                return self.reply(code, {"error": msg})
+            hwid_q = (query.get("hwid") or [""])[0]
+            sev_q = (query.get("severity") or [""])[0]
+            ev_q = (query.get("event") or [""])[0]
+            try:
+                lim_q = int((query.get("limit") or ["50"])[0])
+            except ValueError:
+                lim_q = 50
+            return self.reply(200, {"issues": get_admin_issues(hwid_q, sev_q, ev_q, lim_q)})
+
         if path == PREFIX + "/panel/devices":
             cid = self.panel_chat_id(query)
             if cid is None:
@@ -767,6 +1199,25 @@ class Handler(BaseHTTPRequestHandler):
             with db_lock, conn() as c:
                 c.execute("INSERT INTO pings VALUES (?, ?, ?, 1) ON CONFLICT (day, version, os) DO UPDATE SET n = n + 1", (today(), v, os_))
             return self.reply(200, {"ok": True})
+
+        if path == PREFIX + "/telemetry":
+            if TELEMETRY_TOKEN:
+                got_tok = (self.headers.get("X-KirinsGate-Telemetry-Token") or "").strip()
+                if not got_tok or not hmac.compare_digest(got_tok, TELEMETRY_TOKEN):
+                    return self.reply(403, {"error": "forbidden"})
+            d = self.body(max_bytes=131072)
+            if isinstance(d, dict) and isinstance(d.get("events"), list):
+                raw_events = d["events"]
+            elif isinstance(d, dict) and d:
+                raw_events = [d]
+            else:
+                return self.reply(400, {"error": "bad telemetry"})
+            accepted, rate_limited = ingest_telemetry_events(raw_events)
+            if accepted == 0 and rate_limited > 0:
+                return self.reply(429, {"error": "rate limited", "accepted": 0, "rate_limited": rate_limited})
+            if accepted == 0:
+                return self.reply(400, {"error": "no valid telemetry events"})
+            return self.reply(200, {"ok": True, "accepted": accepted, "rate_limited": rate_limited})
 
         if path == PREFIX + "/panel/cmd":
             cid = self.panel_chat_id(query)

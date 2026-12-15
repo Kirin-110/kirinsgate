@@ -94,6 +94,8 @@ type Config struct {
 
 	RemoteControl     bool  `yaml:"remote_control"`
 	IPReputationWatch bool  `yaml:"ip_reputation_watch"`
+	Telemetry         bool  `yaml:"telemetry"`
+	Canary            bool  `yaml:"canary"`
 	Infra             Infra `yaml:"infra"`
 }
 
@@ -139,6 +141,8 @@ func Default() *Config {
 		Notifications:         true,
 		RemoteControl:         true,
 		IPReputationWatch:     false,
+		Telemetry:             parseBoolDefault(BuildTelemetryDefault),
+		Canary:                parseBoolDefault(BuildCanaryDefault),
 		Infra:                 DefaultInfra(),
 	}
 }

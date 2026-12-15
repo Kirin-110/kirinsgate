@@ -1,0 +1,439 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Kirin-110/kirinsgate/internal/config"
+	"github.com/Kirin-110/kirinsgate/internal/guard"
+)
+
+func TestHWIDStabilityAndSalting(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+
+	raw := "test-machine-guid-12345"
+	h1 := computeHWID(raw)
+	h2 := computeHWID(raw)
+	if len(h1) != 64 || h1 != h2 {
+		t.Fatalf("expected stable 64-char hex HWID, got %q vs %q", h1, h2)
+	}
+	unsalted := sha256.Sum256([]byte(raw))
+	if h1 == hex.EncodeToString(unsalted[:]) {
+		t.Fatal("HWID must be salted with prefix, not bare sha256(raw)")
+	}
+	if strings.Contains(h1, raw) {
+		t.Fatal("HWID must never contain raw machine ID")
+	}
+
+	// Empty raw machine ID falls back to persistent hwid-seed file in Dir().
+	f1 := computeHWID("")
+	f2 := computeHWID("")
+	if len(f1) != 64 || f1 != f2 {
+		t.Fatalf("fallback seed HWID not stable: %q vs %q", f1, f2)
+	}
+	if _, err := os.Stat(hwidSeedPath()); err != nil {
+		t.Fatalf("expected hwid-seed file to be created: %v", err)
+	}
+	if got := HWID(); len(got) != 64 {
+		t.Fatalf("HWID() length = %d, want 64", len(got))
+	}
+}
+
+func TestTelemetryDisabledZeroActivity(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KIRINSGATE_DIR", dir)
+
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Telemetry = false
+	cfg.Infra.CloudURL = srv.URL
+
+	tl := NewTelemetry("0.2.0")
+	tl.httpClient = func(time.Duration) *http.Client { return srv.Client() }
+	tl.Configure(cfg)
+
+	if tl.Record(cfg, nil, "critical", "canary_ip_leak", "bad IP 198.51.100.1", "RU", 120) {
+		t.Fatal("expected Record to return false when telemetry is disabled")
+	}
+	if err := tl.FlushOnce(context.Background()); err != nil {
+		t.Fatalf("FlushOnce disabled: %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests when telemetry disabled, got %d", hits)
+	}
+	if _, err := os.Stat(TelemetryQueuePath()); !os.IsNotExist(err) {
+		t.Fatalf("expected no queue file when telemetry disabled")
+	}
+}
+
+func TestTelemetryMaskingRateLimitQueueAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KIRINSGATE_DIR", dir)
+
+	// Write a fake log containing sensitive IPv4, IPv6, and MAC addresses.
+	logFile := filepath.Join(dir, "kirinsgate.log")
+	_ = os.WriteFile(logFile, []byte("2026-12-15 10:00:00 leaked 203.0.113.42 and 2a02:2698:1:2::9 mac aa:bb:cc:dd:ee:ff\n"), 0o644)
+
+	var mu sync.Mutex
+	failNext := true
+	var gotToken string
+	var gotBody string
+	var gotEvents []TelemetryEvent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failNext {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		gotToken = r.Header.Get("X-KirinsGate-Telemetry-Token")
+		var body struct {
+			Events []TelemetryEvent `json:"events"`
+		}
+		rawBytes := make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(rawBytes)
+		gotBody = string(rawBytes)
+		_ = json.Unmarshal(rawBytes, &body)
+		gotEvents = append(gotEvents, body.Events...)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Telemetry = true
+	cfg.Apps = []string{"claude"}
+	cfg.CustomApps = []config.CustomApp{{Name: "MyTool", Match: []string{"mytool"}}}
+	cfg.Allow.Countries = []string{"LV"}
+	cfg.Infra.CloudURL = srv.URL
+	cfg.Infra.TelemetryToken = "secret-telemetry-tok"
+
+	curTime := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	tl := NewTelemetry("0.2.0")
+	tl.logPath = logFile
+	tl.nowFn = func() time.Time { return curTime }
+	tl.httpClient = func(time.Duration) *http.Client { return srv.Client() }
+	tl.Configure(cfg)
+
+	snap := guard.Snapshot{
+		Status:   guard.Suspect,
+		Country:  "RU",
+		Counters: guard.Counters{Freezes: 3, Saves: 2, FrozenSeconds: 12.5},
+		Config:   cfg,
+	}
+
+	// First critical event succeeds and is queued.
+	if !tl.Record(cfg, &snap, "critical", "canary_ip_leak", "saw 203.0.113.42 from RU", "RU", 250) {
+		t.Fatal("expected first critical event to be recorded")
+	}
+	// Duplicate critical within 60s must be rate-limited.
+	curTime = curTime.Add(30 * time.Second)
+	if tl.Record(cfg, &snap, "critical", "canary_ip_leak", "saw 203.0.113.42 from RU", "RU", 250) {
+		t.Fatal("expected duplicate critical within 60s to be rate-limited")
+	}
+	// After 61s, allowed again.
+	curTime = curTime.Add(35 * time.Second)
+	if !tl.Record(cfg, &snap, "critical", "canary_ip_leak", "saw 203.0.113.42 from RU", "RU", 260) {
+		t.Fatal("expected critical after 60s cooldown to be accepted")
+	}
+	// Warn event rate-limited for 5 minutes.
+	if !tl.Record(cfg, &snap, "warn", "guard_freeze", "apps frozen: offline", "", 0) {
+		t.Fatal("expected first warn event to be accepted")
+	}
+	curTime = curTime.Add(2 * time.Minute)
+	if tl.Record(cfg, &snap, "warn", "guard_freeze", "apps frozen: offline", "", 0) {
+		t.Fatal("expected duplicate warn within 5m to be rate-limited")
+	}
+
+	// First flush fails (503): queue must remain persisted on disk!
+	if err := tl.FlushOnce(context.Background()); err == nil {
+		t.Fatal("expected FlushOnce to fail while server returns 503")
+	}
+	if tl.QueueLen() != 3 {
+		t.Fatalf("expected 3 events retained in queue, got %d", tl.QueueLen())
+	}
+
+	// Simulate restart: new Telemetry instance loads persisted queue and delivers once server recovers.
+	mu.Lock()
+	failNext = false
+	mu.Unlock()
+
+	tl2 := NewTelemetry("0.2.0")
+	tl2.nowFn = func() time.Time { return curTime }
+	tl2.httpClient = func(time.Duration) *http.Client { return srv.Client() }
+	tl2.Configure(cfg)
+	tl2.loadQueue()
+	if tl2.QueueLen() != 3 {
+		t.Fatalf("reloaded queue len = %d, want 3", tl2.QueueLen())
+	}
+	if err := tl2.FlushOnce(context.Background()); err != nil {
+		t.Fatalf("FlushOnce after recovery failed: %v", err)
+	}
+	if tl2.QueueLen() != 0 {
+		t.Fatalf("expected empty queue after delivery, got %d", tl2.QueueLen())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotToken != "secret-telemetry-tok" {
+		t.Fatalf("token header = %q, want secret-telemetry-tok", gotToken)
+	}
+	if len(gotEvents) != 3 {
+		t.Fatalf("delivered %d events, want 3", len(gotEvents))
+	}
+	for _, sensitive := range []string{"203.0.113.42", "2a02:2698", "aa:bb:cc:dd:ee:ff"} {
+		if strings.Contains(gotBody, sensitive) {
+			t.Fatalf("sensitive address %q leaked in telemetry body: %s", sensitive, gotBody)
+		}
+	}
+	ev0 := gotEvents[0]
+	if len(ev0.HWID) != 64 || ev0.GuardState != "frozen" || ev0.ReactMS != 250 || ev0.Counters.Freezes != 3 {
+		t.Fatalf("unexpected telemetry event fields: %+v", ev0)
+	}
+	if len(ev0.Apps) != 2 || ev0.Apps[0] != "claude" || ev0.Apps[1] != "MyTool" {
+		t.Fatalf("unexpected apps: %v", ev0.Apps)
+	}
+}
+
+func TestTelemetryQueueBoundAndTTL(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+	cfg := config.Default()
+	cfg.Telemetry = true
+	cfg.Infra.CloudURL = "http://127.0.0.1:1"
+
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	now := base
+	tl := NewTelemetry("0.2.0")
+	tl.nowFn = func() time.Time { return now }
+	tl.Configure(cfg)
+
+	// Record 1 critical event + 55 distinct warn events -> queue capped at 50 and critical is preserved.
+	tl.Record(cfg, nil, "critical", "canary_ip_leak", "crit-0", "RU", 10)
+	for i := 0; i < 55; i++ {
+		tl.Record(cfg, nil, "warn", "guard_freeze", "warn-"+string(rune('a'+i%26))+string(rune('0'+i/26)), "", 0)
+	}
+	if tl.QueueLen() != telemetryMaxQueue {
+		t.Fatalf("queue len = %d, want %d", tl.QueueLen(), telemetryMaxQueue)
+	}
+	hasCrit := false
+	for _, ev := range tl.queue {
+		if ev.Severity == "critical" {
+			hasCrit = true
+		}
+	}
+	if !hasCrit {
+		t.Fatal("critical event should be preserved over older warn events when trimming queue")
+	}
+
+	// Advance past 24h TTL -> pruneLocked clears expired events.
+	now = base.Add(25 * time.Hour)
+	tl.mu.Lock()
+	tl.pruneLocked(now)
+	tl.mu.Unlock()
+	if tl.QueueLen() != 0 {
+		t.Fatalf("expected all >24h events pruned, got %d", tl.QueueLen())
+	}
+}
+
+func TestWatchdogCrashMarker(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+	RecordWatchdogCrash("exit status 2 on 203.0.113.9", 4)
+	errText, held, ok := ConsumeWatchdogCrash()
+	if !ok || held != 4 {
+		t.Fatalf("unexpected crash marker: ok=%v held=%d err=%q", ok, held, errText)
+	}
+	if strings.Contains(errText, "203.0.113.9") {
+		t.Fatalf("IP not masked in crash marker: %q", errText)
+	}
+	if _, _, ok2 := ConsumeWatchdogCrash(); ok2 {
+		t.Fatal("crash marker should be consumed once")
+	}
+}
+
+func TestCanaryEvaluatorFreezeMissAndResumeStuck(t *testing.T) {
+	var ev canaryEvaluator
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	heldSnap := guard.Snapshot{
+		Status: guard.Suspect,
+		Groups: []guard.GroupState{{Key: "", Status: guard.Suspect}},
+	}
+	okSnap := guard.Snapshot{
+		Status: guard.OK,
+		Groups: []guard.GroupState{{Key: "", Status: guard.OK}},
+	}
+
+	ev.OnGuardState(t0, heldSnap, true)
+	// Tick within 600ms grace -> ignored (could have been in pipe buffer).
+	if f := ev.OnTick(t0.Add(400*time.Millisecond), 1); f != nil {
+		t.Fatalf("unexpected finding before 600ms: %+v", f)
+	}
+	// First tick after 600ms -> not yet >= 2 ticks.
+	if f := ev.OnTick(t0.Add(1000*time.Millisecond), 2); f != nil {
+		t.Fatalf("unexpected finding on 1st tick after 600ms: %+v", f)
+	}
+	// Second tick after 600ms -> critical canary_freeze_miss!
+	f := ev.OnTick(t0.Add(2000*time.Millisecond), 3)
+	if f == nil || f.Event != "canary_freeze_miss" || f.Severity != "critical" {
+		t.Fatalf("expected critical canary_freeze_miss, got %+v", f)
+	}
+	// Third tick in same hold -> already reported.
+	if f2 := ev.OnTick(t0.Add(3000*time.Millisecond), 4); f2 != nil {
+		t.Fatalf("duplicate freeze_miss reported: %+v", f2)
+	}
+
+	// Unfreeze -> OK; if no tick arrives for >= 4.5s -> critical canary_resume_stuck + Restart.
+	tResume := t0.Add(5 * time.Second)
+	ev.OnGuardState(tResume, okSnap, false)
+	if f := ev.CheckWatchdog(tResume.Add(3 * time.Second)); f != nil {
+		t.Fatalf("unexpected resume_stuck too early: %+v", f)
+	}
+	f = ev.CheckWatchdog(tResume.Add(5 * time.Second))
+	if f == nil || f.Event != "canary_resume_stuck" || f.Severity != "critical" || !f.Restart {
+		t.Fatalf("expected critical canary_resume_stuck with Restart, got %+v", f)
+	}
+
+	// Normal resume cycle: tick arrives within 1s -> no resume_stuck.
+	ev.OnGuardState(tResume.Add(6*time.Second), heldSnap, false)
+	ev.OnGuardState(tResume.Add(8*time.Second), okSnap, false)
+	if f := ev.OnTick(tResume.Add(9*time.Second), 5); f != nil {
+		t.Fatalf("unexpected finding on normal resume tick: %+v", f)
+	}
+	if f := ev.CheckWatchdog(tResume.Add(15 * time.Second)); f != nil {
+		t.Fatalf("expected no resume_stuck after tick arrived: %+v", f)
+	}
+}
+
+func TestCanaryEvaluatorIPLeakDetectionAndNoFalsePositives(t *testing.T) {
+	var ev canaryEvaluator
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	cfg := config.Default()
+	cfg.Allow.Countries = []string{"LV"}
+	snapOK := guard.Snapshot{
+		Status:     guard.OK,
+		IP:         "91.197.3.10",
+		Country:    "LV",
+		AllowedNow: true,
+		Config:     cfg,
+	}
+
+	geoCalls := 0
+	geoLookup := func(ip string) string {
+		geoCalls++
+		switch ip {
+		case "91.197.3.10", "91.197.3.20":
+			return "LV"
+		case "198.51.100.99":
+			return "RU"
+		default:
+			return ""
+		}
+	}
+
+	// 1. Same allowed IP as guard -> fast path, zero geo lookups, no alert.
+	if f := ev.OnProbe(now, CanaryMsg{Type: "probe", IP: "91.197.3.10"}, snapOK, geoLookup); f != nil {
+		t.Fatalf("unexpected finding for current allowed IP: %+v", f)
+	}
+	if geoCalls != 0 {
+		t.Fatalf("expected 0 geo lookups on current allowed IP, got %d", geoCalls)
+	}
+
+	// 2. Switching to another LV VPN server -> geo looked up once, allowed, NO false positive!
+	if f := ev.OnProbe(now.Add(time.Second), CanaryMsg{Type: "probe", IP: "91.197.3.20"}, snapOK, geoLookup); f != nil {
+		t.Fatalf("false positive on allowed second LV server: %+v", f)
+	}
+	if geoCalls != 1 {
+		t.Fatalf("expected 1 geo lookup for new LV IP, got %d", geoCalls)
+	}
+	// Repeating same second LV IP hits local cache -> still 1 geo call.
+	if f := ev.OnProbe(now.Add(2*time.Second), CanaryMsg{Type: "probe", IP: "91.197.3.20"}, snapOK, geoLookup); f != nil {
+		t.Fatalf("unexpected finding on cached LV IP: %+v", f)
+	}
+	if geoCalls != 1 {
+		t.Fatalf("expected cached allowed IP to skip geo lookup, got %d", geoCalls)
+	}
+
+	// 3. Disallowed RU IP observed -> critical canary_ip_leak with country=RU and NO raw IP in reason!
+	ev.OnGuardState(now.Add(3*time.Second), snapOK, true)
+	f := ev.OnProbe(now.Add(3300*time.Millisecond), CanaryMsg{Type: "probe", IP: "198.51.100.99"}, snapOK, geoLookup)
+	if f == nil || f.Event != "canary_ip_leak" || f.Severity != "critical" || f.Country != "RU" {
+		t.Fatalf("expected critical canary_ip_leak for RU, got %+v", f)
+	}
+	if strings.Contains(f.Reason, "198.51.100.99") {
+		t.Fatalf("raw IP leaked into canary finding reason: %q", f.Reason)
+	}
+	if f.ReactMS != 300 {
+		t.Fatalf("expected react_ms=300, got %d", f.ReactMS)
+	}
+
+	// 4. Paused or trusted network -> no alert even for RU IP.
+	pausedSnap := snapOK
+	pausedSnap.PausedUntil = now.Add(time.Hour)
+	if f := ev.OnProbe(now.Add(4*time.Second), CanaryMsg{Type: "probe", IP: "198.51.100.99"}, pausedSnap, geoLookup); f != nil {
+		t.Fatalf("expected no alert while paused, got %+v", f)
+	}
+	trustedSnap := snapOK
+	trustedSnap.Network = "Home"
+	if f := ev.OnProbe(now.Add(4*time.Second), CanaryMsg{Type: "probe", IP: "198.51.100.99"}, trustedSnap, geoLookup); f != nil {
+		t.Fatalf("expected no alert on trusted network, got %+v", f)
+	}
+
+	// 5. Geo lookup fails ("") under country-based rule -> warn probe_error (not false critical leak).
+	fGeoFail := ev.OnProbe(now.Add(5*time.Second), CanaryMsg{Type: "probe", IP: "203.0.113.77"}, snapOK, geoLookup)
+	if fGeoFail == nil || fGeoFail.Event != "probe_error" || fGeoFail.Severity != "warn" {
+		t.Fatalf("expected warn probe_error on failed geo lookup, got %+v", fGeoFail)
+	}
+
+	// 6. IP-only allow rule (no countries) -> disallowed IP triggers critical canary_ip_leak without raw IP.
+	cfgIPOnly := config.Default()
+	cfgIPOnly.Allow.IPs = []string{"91.197.3.10"}
+	snapIPOnly := guard.Snapshot{Status: guard.OK, IP: "91.197.3.10", AllowedNow: true, Config: cfgIPOnly}
+	fIP := ev.OnProbe(now.Add(6*time.Second), CanaryMsg{Type: "probe", IP: "203.0.113.77"}, snapIPOnly, geoLookup)
+	if fIP == nil || fIP.Event != "canary_ip_leak" || fIP.Severity != "critical" {
+		t.Fatalf("expected critical canary_ip_leak on IP-only allow rule, got %+v", fIP)
+	}
+	if strings.Contains(fIP.Reason, "203.0.113.77") {
+		t.Fatalf("raw IP leaked in IP-only finding: %q", fIP.Reason)
+	}
+}
+
+func TestCanaryFetchIP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			_, _ = w.Write([]byte("91.197.3.10\n"))
+		case "/bad":
+			_, _ = w.Write([]byte("<html>not an ip</html>"))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	ip, err := canaryFetchIP(context.Background(), srv.URL+"/ok", 2*time.Second)
+	if err != nil || ip != "91.197.3.10" {
+		t.Fatalf("canaryFetchIP(/ok) = %q, %v", ip, err)
+	}
+	if _, err := canaryFetchIP(context.Background(), srv.URL+"/bad", 2*time.Second); err == nil {
+		t.Fatal("expected error for non-IP response")
+	}
+	if _, err := canaryFetchIP(context.Background(), srv.URL+"/err", 2*time.Second); err == nil {
+		t.Fatal("expected error for 500 response")
+	}
+}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/Kirin-110/kirinsgate/internal/netwatch"
 	"github.com/Kirin-110/kirinsgate/internal/power"
 	"github.com/Kirin-110/kirinsgate/internal/procs"
+	"github.com/Kirin-110/kirinsgate/internal/tzcheck"
 )
 
 const (
@@ -24,11 +26,15 @@ const (
 // Runner owns the guard and feeds it time, IP checks, sleep events, DNS flushes and config edits.
 type Runner struct {
 	G             *guard.Guard
+	Telemetry     *Telemetry
+	Canary        *CanaryManager
 	results       chan guard.ProbeResult
 	geo           *netwatch.Geo
 	ctx           context.Context
 	modMu         sync.Mutex
 	cfgMod        time.Time
+	tzMu          sync.Mutex
+	lastTZKey     string
 	OnConfigError func(error)
 }
 
@@ -49,9 +55,114 @@ func NewRunnerWithProcs(ctx context.Context, cfg *config.Config, ctrl procs.Cont
 		StartProbe:  r.probe,
 		Procs:       ctrl,
 		SaveConfig:  r.save,
+		OnProcError: r.onProcError,
 		Self:        os.Getpid(),
 	})
 	return r
+}
+
+// EnableDaemonServices activates optional diagnostic telemetry and the quiet hybrid canary
+// for the main background daemon (not used for short-lived `kirinsgate run -- cmd`).
+func (r *Runner) EnableDaemonServices(version string) {
+	snap := r.G.Snapshot(time.Now())
+	r.Telemetry = NewTelemetry(version)
+	r.Telemetry.Configure(snap.Config)
+	r.Canary = NewCanaryManager(r.ctx, r.G, r.geo, r.Telemetry)
+	r.Canary.SyncConfig(snap.Config)
+	r.G.AddObserver(r.observeGuard)
+
+	if errText, held, ok := ConsumeWatchdogCrash(); ok {
+		reason := fmt.Sprintf("daemon restarted by watchdog (held=%d): %s", held, errText)
+		r.Telemetry.Record(snap.Config, &snap, "critical", "watchdog_restart", reason, snap.Country, 0)
+	}
+}
+
+func (r *Runner) onProcError(op, appName string, err error) {
+	if r.Telemetry == nil || err == nil {
+		return
+	}
+	ev := "freeze_failed"
+	if op == "resume" {
+		ev = "unfreeze_failed"
+	}
+	reason := fmt.Sprintf("%s %s failed: %v", op, appName, err)
+	// Dispatch asynchronously so we never re-enter Guard.mu while enforce/resume holds it.
+	go func() {
+		snap := r.G.Snapshot(time.Now())
+		r.Telemetry.Record(snap.Config, &snap, "critical", ev, reason, snap.Country, 0)
+	}()
+}
+
+func guardReasonName(reason guard.Reason) string {
+	switch reason {
+	case guard.NetChanged:
+		return "network_changed"
+	case guard.IPNotAllowed:
+		return "ip_not_allowed"
+	case guard.Offline:
+		return "offline"
+	case guard.IPv6Leak:
+		return "ipv6_leak"
+	case guard.Unconfirmed:
+		return "unconfirmed_ip"
+	case guard.DNSLeak:
+		return "dns_leak"
+	default:
+		return "unknown"
+	}
+}
+
+func (r *Runner) observeGuard(snap guard.Snapshot, evs []guard.Event) {
+	if r.Telemetry != nil {
+		r.Telemetry.Configure(snap.Config)
+	}
+	if r.Canary != nil {
+		r.Canary.SyncConfig(snap.Config)
+		r.Canary.OnGuardChange(snap, evs)
+	}
+	if r.Telemetry == nil {
+		return
+	}
+	for _, e := range evs {
+		switch e.Kind {
+		case guard.EvFrozen:
+			switch e.Reason {
+			case guard.IPv6Leak:
+				r.Telemetry.Record(snap.Config, &snap, "warn", "ipv6_leak", "public IPv6 not allowed", e.Country6, 0)
+			case guard.DNSLeak:
+				r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", "DNS resolver country mismatch: "+e.DNSCountry, e.DNSCountry, 0)
+			default:
+				r.Telemetry.Record(snap.Config, &snap, "warn", "guard_freeze", "apps frozen: "+guardReasonName(e.Reason), e.Country, 0)
+			}
+		case guard.EvBlocked:
+			r.Telemetry.Record(snap.Config, &snap, "warn", "guard_block", "grace expired, apps closed: "+guardReasonName(e.Reason), e.Country, 0)
+		case guard.EvDNSLeak:
+			r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", "DNS resolver country mismatch: "+e.DNSCountry, e.DNSCountry, 0)
+		case guard.EvOnline:
+			r.Telemetry.FlushNow()
+		}
+	}
+	// Check timezone mismatch once per (country, zone) while OK.
+	if snap.Config.CheckTimezone && snap.Status == guard.OK && !snap.Paused() && snap.Network == "" && snap.Country != "" {
+		tz := tzcheck.Check(snap.Country)
+		if tz.Mismatch {
+			key := tz.Zone + "|" + tz.IPCountry
+			r.tzMu.Lock()
+			changed := key != r.lastTZKey
+			if changed {
+				r.lastTZKey = key
+			}
+			r.tzMu.Unlock()
+			if changed {
+				r.Telemetry.Record(snap.Config, &snap, "info", "tz_mismatch",
+					fmt.Sprintf("system zone %s (%s) differs from IP country %s", tz.Zone, tz.ZoneCountry, tz.IPCountry),
+					snap.Country, 0)
+			}
+		}
+	}
+	if snap.Status == guard.OK && !snap.Offline {
+		r.Telemetry.MaybeSendDailySummary(snap.Config, snap)
+	}
 }
 
 func (r *Runner) probe(c *config.Config) {
@@ -129,6 +240,12 @@ func (r *Runner) save(c *config.Config) error {
 	defer r.modMu.Unlock()
 	SetCloudURL(c.Infra.EffectiveCloudURL())
 	r.geo.SetServices(c.Infra.EffectiveGeoServices())
+	if r.Telemetry != nil {
+		r.Telemetry.Configure(c)
+	}
+	if r.Canary != nil {
+		r.Canary.SyncConfig(c)
+	}
 	err := config.Save(ConfigPath(), c)
 	if st, e := os.Stat(ConfigPath()); e == nil {
 		r.cfgMod = st.ModTime()
@@ -160,6 +277,12 @@ func (r *Runner) reloadIfEdited(now time.Time) {
 	Logf("config.yaml reloaded")
 	SetCloudURL(c.Infra.EffectiveCloudURL())
 	r.geo.SetServices(c.Infra.EffectiveGeoServices())
+	if r.Telemetry != nil {
+		r.Telemetry.Configure(c)
+	}
+	if r.Canary != nil {
+		r.Canary.SyncConfig(c)
+	}
 	r.G.SetConfig(now, c)
 }
 
@@ -170,6 +293,12 @@ func (r *Runner) Run() {
 	cp := time.NewTicker(cfgPoll)
 	defer cp.Stop()
 	defer r.G.Shutdown()
+	if r.Telemetry != nil {
+		go r.Telemetry.Run(r.ctx)
+	}
+	if r.Canary != nil {
+		go r.Canary.Run()
+	}
 	changes := netwatch.Changes(r.ctx)
 	sleepEvents := power.WatchSleep(r.ctx)
 	var lastFlush time.Time
@@ -193,11 +322,21 @@ func (r *Runner) Run() {
 				r.G.OnWake(now)
 				r.G.Step(now)
 				lastFlush = now
-				r.flushDNS(r.G.Snapshot(now).Config)
+				snap := r.G.Snapshot(now)
+				r.flushDNS(snap.Config)
+				if r.Canary != nil {
+					r.Canary.TriggerProbe()
+				}
+				if r.Telemetry != nil {
+					r.Telemetry.Record(snap.Config, &snap, "info", "sleep_wake", "system woke from sleep", snap.Country, 0)
+				}
 			}
 		case <-changes:
 			now := time.Now()
 			r.G.Step(now)
+			if r.Canary != nil {
+				r.Canary.TriggerProbe()
+			}
 			if now.Sub(lastFlush) >= 2*time.Second {
 				lastFlush = now
 				r.flushDNS(r.G.Snapshot(now).Config)

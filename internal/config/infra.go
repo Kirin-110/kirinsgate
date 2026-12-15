@@ -18,10 +18,13 @@ var (
 	BuildSubDNS       = "ns1"
 	BuildHTTPSPort    = ""
 	BuildSTUNPort     = ""
-	BuildCloudURL     = ""
-	BuildUpdateURL    = ""
-	BuildUpdatePubKey = ""
-	BuildGitHubRepo   = "Kirin-110/kirinsgate"
+	BuildCloudURL         = ""
+	BuildUpdateURL        = ""
+	BuildUpdatePubKey     = ""
+	BuildGitHubRepo       = "Kirin-110/kirinsgate"
+	BuildTelemetryDefault = ""
+	BuildCanaryDefault    = ""
+	BuildTelemetryToken   = ""
 )
 
 // Subdomains defines the 2 customizable subdomains used by a self-hosted Kirins;Gate deployment:
@@ -43,9 +46,19 @@ type Infra struct {
 	CloudURL     string     `yaml:"cloud_url" json:"cloud_url"`
 	UpdateURL    string     `yaml:"update_url" json:"update_url"`
 	UpdatePubKey string     `yaml:"update_pubkey" json:"update_pubkey"`
-	DNSCheckHost string     `yaml:"dns_check_host" json:"dns_check_host"`
-	GeoServices  []string   `yaml:"geo_services" json:"geo_services"`
-	STUNServers  []string   `yaml:"stun_servers" json:"stun_servers"`
+	DNSCheckHost   string     `yaml:"dns_check_host" json:"dns_check_host"`
+	TelemetryToken string     `yaml:"telemetry_token" json:"telemetry_token"`
+	GeoServices    []string   `yaml:"geo_services" json:"geo_services"`
+	STUNServers    []string   `yaml:"stun_servers" json:"stun_servers"`
+}
+
+func parseBoolDefault(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "1", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func parsePort(s string) int {
@@ -65,9 +78,10 @@ func DefaultInfra() Infra {
 		},
 		HTTPSPort:    parsePort(BuildHTTPSPort),
 		STUNPort:     parsePort(BuildSTUNPort),
-		CloudURL:     strings.TrimSpace(BuildCloudURL),
-		UpdateURL:    strings.TrimSpace(BuildUpdateURL),
-		UpdatePubKey: strings.TrimSpace(BuildUpdatePubKey),
+		CloudURL:       strings.TrimSpace(BuildCloudURL),
+		UpdateURL:      strings.TrimSpace(BuildUpdateURL),
+		UpdatePubKey:   strings.TrimSpace(BuildUpdatePubKey),
+		TelemetryToken: strings.TrimSpace(BuildTelemetryToken),
 	}
 }
 

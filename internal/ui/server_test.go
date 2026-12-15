@@ -109,6 +109,59 @@ func TestServerAuth(t *testing.T) {
 	}
 }
 
+func TestServerRedactsTelemetryTokenAndTogglesFlags(t *testing.T) {
+	_, info, g := startServer(t)
+	g.Update(time.Now(), func(c *config.Config) {
+		c.Infra.TelemetryToken = "super-secret-telemetry-token"
+	})
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	if _, err := c.Get(info.URL + "?t=" + info.Token); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.Get(info.URL + "api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&st)
+	infra := st["infra"].(map[string]any)
+	infraCfg := infra["config"].(map[string]any)
+	if got := infraCfg["telemetry_token"]; got != "" {
+		t.Fatalf("raw telemetry_token leaked to UI: %v", got)
+	}
+	if infra["telemetry_token_set"] != true {
+		t.Fatalf("expected telemetry_token_set=true, got %v", infra["telemetry_token_set"])
+	}
+
+	post := func(body string) int {
+		req, _ := http.NewRequest("POST", info.URL+"api/do", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", strings.TrimSuffix(info.URL, "/"))
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	// Saving infra from UI without telemetry_token must preserve the existing token.
+	if code := post(`{"op":"save_infra","settings":{"domain":"example.org"}}`); code != 200 {
+		t.Fatalf("save_infra: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.Infra.TelemetryToken; got != "super-secret-telemetry-token" {
+		t.Fatalf("save_infra wiped telemetry_token: %q", got)
+	}
+	// Toggling telemetry & canary via settings op.
+	if code := post(`{"op":"settings","settings":{"telemetry":true,"canary":true}}`); code != 200 {
+		t.Fatalf("settings: %d", code)
+	}
+	cfg := g.Snapshot(time.Now()).Config
+	if !cfg.Telemetry || !cfg.Canary {
+		t.Fatalf("expected telemetry=true canary=true, got %v %v", cfg.Telemetry, cfg.Canary)
+	}
+}
+
 func TestExtGuard(t *testing.T) {
 	h := extGuard(ExtPort, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }))
 	try := func(host, origin string) (int, string) {

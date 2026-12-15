@@ -72,6 +72,7 @@ type Snapshot struct {
 	PausedUntil     time.Time     // zero if not paused
 	Running         []procs.Proc  // protected apps' processes right now
 	Frozen          int
+	CanaryFrozen    bool
 	Groups          []GroupState
 	Counters        Counters
 	Config          *config.Config
@@ -84,6 +85,7 @@ func (g *Guard) snapshot(now time.Time) Snapshot {
 		IP:     g.ip, Country: g.country, IP6: g.ip6, Country6: g.cc6, Others: append([]string(nil), g.others...),
 		DNS: g.dns, DNSCountry: g.dnsCC, NetID: g.netID,
 		Offline: g.offline, Checking: g.probing,
+		CanaryFrozen: g.canaryFrozen,
 		Counters: g.counters,
 		Config:   g.cfg.Clone(),
 		History:  append([]Event(nil), g.history...),

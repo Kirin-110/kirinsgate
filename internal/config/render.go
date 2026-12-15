@@ -14,7 +14,7 @@ type tpl struct {
 	rules, profiles, trusted, dns, infra string
 	header, apps, appsList, custom, allow, ips, countries, ping,
 	freeze, sleep, offline, closeApps, grace, closeT, interval, services, agree, ipv6, services6,
-	flushDNS, aiRoutes, tz, menubar, theme, update, autoUpdate, lang, notify, remote, repWatch string
+	flushDNS, aiRoutes, tz, menubar, theme, update, autoUpdate, lang, notify, remote, repWatch, telemetry, canary string
 }
 
 var templates = map[string]tpl{
@@ -57,6 +57,8 @@ var templates = map[string]tpl{
 		notify:     "# Показывать системные уведомления.",
 		remote:     "# Удалённый пульт и команды через ваш Telegram-бот (если настроен infra.cloud_url / infra.domain).",
 		repWatch:   "# Проверять репутацию IP через ваш сервер (Tor/VPN/Datacenter/Spamhaus).",
+		telemetry:  "# Отправлять диагностическую статистику проблем (без сырых IP) на ваш сервер.",
+		canary:     "# Встроенный тихий канареечный процесс для самопроверки заморозки и утечек IP.",
 	},
 	"en": {
 		rules:    "# Per-app rules overriding the shared allow list.",
@@ -97,6 +99,8 @@ var templates = map[string]tpl{
 		notify:     "# Show desktop notifications.",
 		remote:     "# Remote control and interactive buttons via your Telegram bot.",
 		repWatch:   "# Check VPN IP reputation via your self-hosted API (Tor/VPN/Datacenter/Spamhaus).",
+		telemetry:  "# Send diagnostic problem telemetry (no raw IPs) to your self-hosted server.",
+		canary:     "# Built-in quiet canary child process to self-test freezing and IP leak windows.",
 	},
 }
 
@@ -211,6 +215,8 @@ func Render(c *Config) string {
 	fmt.Fprintf(&b, "%s\nnotifications: %t\n\n", t.notify, c.Notifications)
 	fmt.Fprintf(&b, "%s\nremote_control: %t\n\n", t.remote, c.RemoteControl)
 	fmt.Fprintf(&b, "%s\nip_reputation_watch: %t\n\n", t.repWatch, c.IPReputationWatch)
+	fmt.Fprintf(&b, "%s\ntelemetry: %t\n\n", t.telemetry, c.Telemetry)
+	fmt.Fprintf(&b, "%s\ncanary: %t\n\n", t.canary, c.Canary)
 
 	fmt.Fprintf(&b, "%s\ninfra:\n", t.infra)
 	fmt.Fprintf(&b, "  domain: %s\n", strconv.Quote(c.Infra.Domain))
@@ -223,6 +229,9 @@ func Render(c *Config) string {
 	fmt.Fprintf(&b, "  update_url: %s\n", strconv.Quote(c.Infra.UpdateURL))
 	fmt.Fprintf(&b, "  update_pubkey: %s\n", strconv.Quote(c.Infra.UpdatePubKey))
 	fmt.Fprintf(&b, "  dns_check_host: %s\n", strconv.Quote(c.Infra.DNSCheckHost))
+	if c.Infra.TelemetryToken != "" {
+		fmt.Fprintf(&b, "  telemetry_token: %s\n", strconv.Quote(c.Infra.TelemetryToken))
+	}
 	fmt.Fprintf(&b, "  geo_services:%s\n", indentList(c.Infra.GeoServices))
 	fmt.Fprintf(&b, "  stun_servers:%s\n", indentList(c.Infra.STUNServers))
 	return b.String()

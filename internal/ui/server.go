@@ -282,6 +282,9 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 	rep := s.repReport
 	s.leakMu.Unlock()
 
+	pubInfra := cfg.Infra.Clone()
+	pubInfra.TelemetryToken = ""
+
 	writeJSON(w, map[string]any{
 		"lang": Lang, "goos": runtime.GOOS, "version": s.Version, "studioUrl": app.StudioURL, "extPort": s.extPort,
 		"status": panelStatus(snap), "statusText": StatusLine(snap), "reason": reasonKey(snap.Reason), "reasonText": reasonText(snap.Reason),
@@ -305,10 +308,12 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			"update_check": cfg.UpdateCheck, "auto_update": cfg.AutoUpdate, "auto_update_hour": cfg.AutoUpdateHour,
 			"language": cfg.Language, "usage_ping": cfg.UsagePing,
 			"remote_control": cfg.RemoteControl, "ip_reputation_watch": cfg.IPReputationWatch,
+			"telemetry": cfg.Telemetry, "canary": cfg.Canary,
 		},
 		"infra": map[string]any{
-			"config":           cfg.Infra,
-			"effective_cloud":  cfg.Infra.EffectiveCloudURL(),
+			"config":              pubInfra,
+			"telemetry_token_set": cfg.Infra.TelemetryToken != "",
+			"effective_cloud":     cfg.Infra.EffectiveCloudURL(),
 			"effective_update": cfg.Infra.EffectiveUpdateURL(),
 			"effective_dns":    cfg.Infra.EffectiveDNSHost(),
 			"effective_stun":   cfg.Infra.EffectiveSTUNServers(),
@@ -537,6 +542,9 @@ func (s *Server) apply(a action) error {
 			return err
 		}
 		g.Update(now, func(c *config.Config) {
+			if in.TelemetryToken == "" {
+				in.TelemetryToken = c.Infra.TelemetryToken
+			}
 			c.Infra = in
 		})
 		app.SetCloudURL(in.EffectiveCloudURL())
@@ -755,6 +763,7 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 			"notifications": &c.Notifications, "update_check": &c.UpdateCheck,
 			"auto_update": &c.AutoUpdate, "remote_control": &c.RemoteControl,
 			"ip_reputation_watch": &c.IPReputationWatch,
+			"telemetry": &c.Telemetry, "canary": &c.Canary,
 		} {
 			if v, ok := m[k].(bool); ok {
 				*dst = v

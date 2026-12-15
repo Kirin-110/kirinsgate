@@ -28,6 +28,13 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--canary" {
+		if err := app.RunCanaryChild(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "kirinsgate canary:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	attachConsole()
 	if len(os.Args) > 1 {
 		if err := cli(os.Args[1:]); err != nil {
@@ -87,6 +94,7 @@ func run(tray bool) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := app.NewRunner(ctx, cfg)
+	r.EnableDaemonServices(version)
 	r.G.AdoptHeld(procs.TakeLedger(holdLedgerPath()))
 	r.OnConfigError = func(err error) { app.Notify(ui.T("cfg.error.t"), ui.T("cfg.error.b", err)) }
 	stats := app.LoadStats()

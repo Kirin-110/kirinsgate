@@ -62,3 +62,40 @@ func ReleaseLedger(ledgerPath string) {
 		_ = ctrl.Resume(p)
 	}
 }
+
+// SaveCanaryRecord persists the active canary process identity so a future restart
+// can resume an orphaned frozen canary and let it exit cleanly.
+func SaveCanaryRecord(path string, p Proc) {
+	if path == "" || p.PID <= 1 {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	b, _ := json.Marshal(p)
+	_ = os.WriteFile(path, b, 0o600)
+}
+
+// ClearCanaryRecord removes the persisted canary record file.
+func ClearCanaryRecord(path string) {
+	if path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// ReleaseStaleCanary resumes any previously recorded canary process (verifying its
+// start time via Resume) and deletes the record file so an orphaned frozen canary wakes
+// up, observes stdin EOF / dead parent, and exits cleanly.
+func ReleaseStaleCanary(path string) {
+	if path == "" {
+		return
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(path)
+	var p Proc
+	if json.Unmarshal(b, &p) != nil || p.PID <= 1 {
+		return
+	}
+	_ = New().Resume(p)
+}

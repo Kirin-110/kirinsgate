@@ -80,3 +80,26 @@ openssl pkey -in kg-release-priv.pem -pubout -outform DER | base64 -w0
 ```
 - Put the **private PEM** in GitHub Actions Secret `KG_ED25519_PRIVKEY_PEM`.
 - Put the **base64 public key** in GitHub Actions Secret `KG_UPDATE_PUBKEY` (or in clients' `infra.update_pubkey`).
+
+---
+
+## 6. Optional: Diagnostic Telemetry & Built-In Canary Self-Test
+
+Both features are **off by default** in public builds and strictly never transmit raw IP addresses (only hashed device HWID, country codes, guard state, counters, and masked log tails).
+
+### Server environment variables (`kirinsgate_cloud.py`)
+- `KG_TELEMETRY_TOKEN` — optional anti-spam token required in `X-KirinsGate-Telemetry-Token` for `POST /api/telemetry`.
+- `KG_ADMIN_TOKEN` — required token (`X-Admin-Token` or `Authorization: Bearer <token>`) to enable `GET /api/admin/diag` and `GET /api/admin/issues`.
+- `KG_OWNER_CHAT` — Telegram `chat_id` that receives instant critical alerts (5-minute cooldown per device/event) and can run `/diag` and `/issues [critical|warn|info|<hwid_prefix>]`.
+
+### Client configuration (`config.yaml`)
+```yaml
+telemetry: true
+canary: true
+infra:
+  domain: "example.org"
+  telemetry_token: "your-optional-shared-token"
+```
+- `telemetry: true` queues diagnostic events locally (`telemetry-queue.json`, max 50 items, 24h TTL) and delivers them to `POST <cloud_url>/telemetry` once online.
+- `canary: true` spawns a lightweight hidden child (`kirinsgate --canary`) frozen/resumed alongside protected apps (never closed on grace timeout) to verify freeze/resume health and detect IP leak windows.
+

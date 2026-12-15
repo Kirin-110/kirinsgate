@@ -51,23 +51,31 @@ func supervise() bool {
 			_ = cmd.Process.Signal(s)
 			<-done
 			procs.ReleaseLedger(holdLedgerPath())
+			procs.ReleaseStaleCanary(app.CanaryRecordPath())
 			return true
 		}
 		var exit *exec.ExitError
 		if err == nil || !errors.As(err, &exit) {
 			procs.ReleaseLedger(holdLedgerPath())
+			procs.ReleaseStaleCanary(app.CanaryRecordPath())
 			return true
 		}
 
 		// Fail-closed: hold protected apps immediately while restarting the daemon.
+		var heldCount int
+		var lastCfg *config.Config
 		if data, rerr := os.ReadFile(app.ConfigPath()); rerr == nil {
 			if cfg, perr := config.Parse(data); perr == nil {
+				lastCfg = cfg
 				held := procs.FreezeTargets(cfg, os.Getpid(), holdLedgerPath())
-				if len(held) > 0 {
-					app.Logf("watchdog: held %d protected processes after crash (%v)", len(held), err)
+				heldCount = len(held)
+				if heldCount > 0 {
+					app.Logf("watchdog: held %d protected processes after crash (%v)", heldCount, err)
 				}
 			}
 		}
+		procs.ReleaseStaleCanary(app.CanaryRecordPath())
+		app.RecordWatchdogCrash(err.Error(), heldCount)
 
 		now := time.Now()
 		crashes = append(crashes, now)
@@ -77,6 +85,7 @@ func supervise() bool {
 		app.Logf("Kirins;Gate crashed (%v), restarting", err)
 		if len(crashes) > 5 {
 			app.Logf("Kirins;Gate crashed too many times, stopping (releasing held apps)")
+			app.EnqueueWatchdogTelemetry(lastCfg, version, err.Error(), heldCount)
 			procs.ReleaseLedger(holdLedgerPath())
 			app.Notify(ui.T("crash.t"), ui.T("crash.b", app.LogPath()))
 			return true

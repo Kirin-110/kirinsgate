@@ -80,10 +80,11 @@ type ProbeResult struct {
 type Deps struct {
 	Fingerprint func() string
 	// StartProbe begins an IP check in the background; its result must come back through HandleProbe.
-	StartProbe func(c *config.Config)
-	Procs      procs.Controller
-	SaveConfig func(*config.Config) error
-	Self       int
+	StartProbe  func(c *config.Config)
+	Procs       procs.Controller
+	SaveConfig  func(*config.Config) error
+	OnProcError func(op, app string, err error) // op is "freeze" or "resume"
+	Self        int
 }
 
 // group is a set of apps sharing one allow-list, with its own state.
@@ -137,11 +138,18 @@ type Guard struct {
 	lastStep     time.Time
 	dnsWarned    string
 
-	counters Counters
-	history  []Event
-	listener func(Snapshot, []Event)
-	pending  []Event
-	lastKey  string
+	counters  Counters
+	history   []Event
+	listener  func(Snapshot, []Event)
+	observers []func(Snapshot, []Event)
+	pending   []Event
+	lastKey   string
+
+	// Internal canary process tracked strictly by explicit PID (never by process name)
+	// so main kirinsgate / watchdog can never be frozen or killed.
+	canaryPID    int
+	canaryProc   procs.Proc
+	canaryFrozen bool
 }
 
 // Counters are totals since Kirins;Gate started, for the statistics.
@@ -161,6 +169,34 @@ func (g *Guard) OnChange(f func(Snapshot, []Event)) {
 	g.mu.Lock()
 	g.listener = f
 	g.mu.Unlock()
+}
+
+// AddObserver registers an additional non-UI listener (e.g. telemetry/canary monitor)
+// without overwriting the primary OnChange callback.
+func (g *Guard) AddObserver(f func(Snapshot, []Event)) {
+	if f == nil {
+		return
+	}
+	g.mu.Lock()
+	g.observers = append(g.observers, f)
+	g.mu.Unlock()
+}
+
+// SetCanaryPID registers (or clears when pid <= 0) the internal canary child PID.
+// The guard freezes and resumes this PID alongside protected apps, never closes/kills it,
+// and strictly refuses to register Self or PID <= 1.
+func (g *Guard) SetCanaryPID(pid int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if pid <= 1 || (g.d.Self > 0 && pid == g.d.Self) {
+		pid = 0
+	}
+	if g.canaryFrozen && g.canaryPID != pid && g.canaryPID > 0 {
+		g.resumeCanary()
+	}
+	g.canaryPID = pid
+	g.canaryProc = procs.Proc{}
+	g.canaryFrozen = false
 }
 
 // setConfig applies a config and regroups the apps, keeping each group's state.
@@ -267,9 +303,19 @@ func (g *Guard) publish(now time.Time) {
 	g.lastKey = key
 	evs := g.pending
 	g.pending = nil
-	if f := g.listener; f != nil {
+	f := g.listener
+	var obs []func(Snapshot, []Event)
+	if len(g.observers) > 0 {
+		obs = append(obs, g.observers...)
+	}
+	if f != nil || len(obs) > 0 {
 		g.mu.Unlock()
-		f(s, evs)
+		if f != nil {
+			f(s, evs)
+		}
+		for _, o := range obs {
+			o(s, evs)
+		}
 		g.mu.Lock()
 	}
 }
@@ -491,6 +537,9 @@ func (g *Guard) toOK(now time.Time, gr *group) {
 	}
 	gr.status, gr.reason = OK, NoReason
 	g.resume(gr)
+	if gr.key == "" {
+		g.resumeCanary()
+	}
 	gr.closing = map[int]time.Time{}
 }
 
@@ -522,9 +571,85 @@ func (g *Guard) toBlocked(now time.Time, gr *group) {
 
 func (g *Guard) resume(gr *group) {
 	for _, p := range gr.frozen {
-		_ = g.d.Procs.Resume(p)
+		if err := g.d.Procs.Resume(p); err != nil && g.d.OnProcError != nil {
+			g.d.OnProcError("resume", p.App, err)
+		}
 	}
 	gr.frozen = map[int]procs.Proc{}
+}
+
+func (g *Guard) resumeCanary() {
+	if !g.canaryFrozen || g.canaryPID <= 1 {
+		g.canaryFrozen = false
+		return
+	}
+	p := g.canaryProc
+	if p.PID == 0 {
+		p.PID = g.canaryPID
+	}
+	if err := g.d.Procs.Resume(p); err != nil && g.d.OnProcError != nil {
+		g.d.OnProcError("resume", "canary", err)
+	}
+	g.canaryFrozen = false
+}
+
+func (g *Guard) canaryShouldHold() bool {
+	for _, gr := range g.groups {
+		if gr.key == "" {
+			return gr.status == Starting || gr.status == Suspect || gr.status == Blocked
+		}
+	}
+	return false
+}
+
+func (g *Guard) enforceCanary(now time.Time, all []procs.Proc) {
+	if g.canaryPID <= 1 || (g.d.Self > 0 && g.canaryPID == g.d.Self) {
+		return
+	}
+	// Never touch our own parent watchdog either.
+	selfPPID := 0
+	var found procs.Proc
+	ok := false
+	for _, p := range all {
+		if g.d.Self > 0 && p.PID == g.d.Self {
+			selfPPID = p.PPID
+		}
+		if p.PID == g.canaryPID {
+			found = p
+			ok = true
+		}
+	}
+	if !ok {
+		g.canaryFrozen = false
+		g.canaryProc = procs.Proc{}
+		return
+	}
+	if selfPPID > 1 && found.PID == selfPPID {
+		g.canaryPID = 0
+		g.canaryFrozen = false
+		g.canaryProc = procs.Proc{}
+		return
+	}
+	// Guard against PID reuse if the canary died and another process took its PID.
+	if g.canaryProc.Start != 0 && found.Start != 0 && found.Start != g.canaryProc.Start {
+		g.canaryPID = 0
+		g.canaryFrozen = false
+		g.canaryProc = procs.Proc{}
+		return
+	}
+	g.canaryProc = found
+	wantFrozen := !g.paused(now) && g.canaryShouldHold()
+	if wantFrozen {
+		if !g.canaryFrozen {
+			if err := g.d.Procs.Freeze(found); err == nil {
+				g.canaryFrozen = true
+			} else if g.d.OnProcError != nil {
+				g.d.OnProcError("freeze", "canary", err)
+			}
+		}
+	} else if g.canaryFrozen {
+		g.resumeCanary()
+	}
 }
 
 // AdoptHeld imports processes frozen by the fail-closed supervisor before a daemon
@@ -550,6 +675,7 @@ func (g *Guard) resumeAll() {
 	for _, gr := range g.groups {
 		g.resume(gr)
 	}
+	g.resumeCanary()
 }
 
 // anyAlarm: apps are frozen because something is wrong (not the short freeze at start).
@@ -619,6 +745,7 @@ func (g *Guard) enforce(now time.Time) {
 	for _, gr := range g.groups {
 		g.enforceGroup(now, gr)
 	}
+	g.enforceCanary(now, all)
 }
 
 func (g *Guard) allGroupsOK() bool {
@@ -643,8 +770,10 @@ func (g *Guard) enforceGroup(now time.Time, gr *group) {
 		case Starting, Suspect:
 			// A different start time means the PID went to a new process: freeze that one too.
 			if f, ok := gr.frozen[p.PID]; !ok || f.Start != p.Start {
-				if g.d.Procs.Freeze(p) == nil {
+				if err := g.d.Procs.Freeze(p); err == nil {
 					gr.frozen[p.PID] = p
+				} else if g.d.OnProcError != nil {
+					g.d.OnProcError("freeze", p.App, err)
 				}
 			}
 		case Blocked:
@@ -799,6 +928,7 @@ func (g *Guard) Pause(now time.Time, d time.Duration) {
 		g.resume(gr)
 		gr.closing = map[int]time.Time{}
 	}
+	g.resumeCanary()
 	g.emit(now, Event{Kind: EvPaused, Dur: d})
 }
 
