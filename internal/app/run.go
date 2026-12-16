@@ -112,6 +112,35 @@ func guardReasonName(reason guard.Reason) string {
 	}
 }
 
+func dnsLeakTelemetry(snap guard.Snapshot, e guard.Event) (reason, country string) {
+	dnsCC := e.DNSCountry
+	if dnsCC == "" {
+		dnsCC = snap.DNSCountry
+	}
+	if dnsCC == "" && e.Kind == guard.EvDNSLeak {
+		dnsCC = e.Country
+	}
+	exitCC := snap.Country
+	if exitCC == "" && e.Kind != guard.EvDNSLeak {
+		exitCC = e.Country
+	}
+	country = dnsCC
+	if country == "" {
+		country = exitCC
+	}
+	switch {
+	case dnsCC != "" && exitCC != "":
+		reason = fmt.Sprintf("DNS resolver country mismatch: dns=%s exit=%s", dnsCC, exitCC)
+	case dnsCC != "":
+		reason = fmt.Sprintf("DNS resolver country mismatch: dns=%s", dnsCC)
+	case exitCC != "":
+		reason = fmt.Sprintf("DNS resolver country mismatch: exit=%s", exitCC)
+	default:
+		reason = "DNS resolver country mismatch"
+	}
+	return reason, country
+}
+
 func (r *Runner) observeGuard(snap guard.Snapshot, evs []guard.Event) {
 	if r.Telemetry != nil {
 		r.Telemetry.Configure(snap.Config)
@@ -130,14 +159,16 @@ func (r *Runner) observeGuard(snap guard.Snapshot, evs []guard.Event) {
 			case guard.IPv6Leak:
 				r.Telemetry.Record(snap.Config, &snap, "warn", "ipv6_leak", "public IPv6 not allowed", e.Country6, 0)
 			case guard.DNSLeak:
-				r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", "DNS resolver country mismatch: "+e.DNSCountry, e.DNSCountry, 0)
+				reason, cc := dnsLeakTelemetry(snap, e)
+				r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", reason, cc, 0)
 			default:
 				r.Telemetry.Record(snap.Config, &snap, "warn", "guard_freeze", "apps frozen: "+guardReasonName(e.Reason), e.Country, 0)
 			}
 		case guard.EvBlocked:
 			r.Telemetry.Record(snap.Config, &snap, "warn", "guard_block", "grace expired, apps closed: "+guardReasonName(e.Reason), e.Country, 0)
 		case guard.EvDNSLeak:
-			r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", "DNS resolver country mismatch: "+e.DNSCountry, e.DNSCountry, 0)
+			reason, cc := dnsLeakTelemetry(snap, e)
+			r.Telemetry.Record(snap.Config, &snap, "warn", "dns_leak", reason, cc, 0)
 		case guard.EvOnline:
 			r.Telemetry.FlushNow()
 		}

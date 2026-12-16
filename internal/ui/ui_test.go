@@ -90,3 +90,33 @@ func TestTelegramTextHasNoAddresses(t *testing.T) {
 		t.Fatal("first-run event sent to Telegram")
 	}
 }
+
+func TestTooltipFor(t *testing.T) {
+	Lang = "en"
+	cfg := config.Default()
+	s := guard.Snapshot{Status: guard.OK, IP: "1.2.3.4", Country: "NL", Config: cfg}
+	tip := tooltipFor(s)
+	if !strings.Contains(tip, "1.2.3.4") || !strings.Contains(tip, "Netherlands") {
+		t.Fatalf("unexpected tooltip: %q", tip)
+	}
+	cfgIcon := config.Default()
+	cfgIcon.MenuBar = "icon"
+	sIcon := guard.Snapshot{Status: guard.OK, IP: "1.2.3.4", Country: "NL", Config: cfgIcon}
+	if strings.Contains(tooltipFor(sIcon), "1.2.3.4") {
+		t.Fatalf("icon-only tooltip should omit IP: %q", tooltipFor(sIcon))
+	}
+	Lang = "ru"
+}
+
+func TestPopoverJSHandshakeEmbedded(t *testing.T) {
+	b, err := panelFiles.ReadFile("panel/pop.js")
+	if err != nil {
+		t.Fatalf("read embedded pop.js: %v", err)
+	}
+	src := string(b)
+	for _, want := range []string{`op: "ready"`, `op: "reload"`, `op: "fallback"`, `r.status === 401`} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("pop.js missing %q", want)
+		}
+	}
+}

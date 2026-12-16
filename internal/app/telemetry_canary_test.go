@@ -437,3 +437,84 @@ func TestCanaryFetchIP(t *testing.T) {
 		t.Fatal("expected error for 500 response")
 	}
 }
+
+func TestObserveGuardDNSLeakTelemetry(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+
+	cfg := config.Default()
+	cfg.Telemetry = true
+	cfg.CheckTimezone = false
+	cfg.Infra.CloudURL = "http://127.0.0.1:1"
+
+	tl := NewTelemetry("0.2.0")
+	tl.Configure(cfg)
+	r := &Runner{Telemetry: tl}
+
+	dnsEvents := func() []TelemetryEvent {
+		tl.mu.Lock()
+		defer tl.mu.Unlock()
+		var out []TelemetryEvent
+		for _, ev := range tl.queue {
+			if ev.Event == "dns_leak" {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+
+	snap := guard.Snapshot{
+		Status:     guard.OK,
+		Country:    "LV",
+		DNS:        "198.51.100.53",
+		DNSCountry: "LT",
+		DNSLeak:    true,
+		Config:     cfg,
+	}
+
+	// 1. EvDNSLeak (warn mode) must populate country=LT and informative reason.
+	r.observeGuard(snap, []guard.Event{{
+		Kind:       guard.EvDNSLeak,
+		IP:         "198.51.100.53",
+		Country:    "LT",
+		DNS:        "198.51.100.53",
+		DNSCountry: "LT",
+	}})
+	got := dnsEvents()
+	if len(got) != 1 {
+		t.Fatalf("expected 1 queued dns_leak event, got %d (%+v)", len(got), got)
+	}
+	ev0 := got[0]
+	if ev0.Event != "dns_leak" || ev0.Country != "LT" || ev0.Reason != "DNS resolver country mismatch: dns=LT exit=LV" {
+		t.Fatalf("unexpected EvDNSLeak telemetry: %+v", ev0)
+	}
+
+	// 2. EvFrozen with Reason=DNSLeak (block mode) with different countries to bypass rate limit.
+	snapBlock := snap
+	snapBlock.Status = guard.Suspect
+	snapBlock.Country = "NL"
+	snapBlock.DNSCountry = "DE"
+	r.observeGuard(snapBlock, []guard.Event{{
+		Kind:       guard.EvFrozen,
+		Reason:     guard.DNSLeak,
+		Country:    "NL",
+		DNSCountry: "DE",
+	}})
+	got = dnsEvents()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 queued dns_leak events, got %d (%+v)", len(got), got)
+	}
+	ev1 := got[1]
+	if ev1.Event != "dns_leak" || ev1.Country != "DE" || ev1.Reason != "DNS resolver country mismatch: dns=DE exit=NL" {
+		t.Fatalf("unexpected EvFrozen/DNSLeak telemetry: %+v", ev1)
+	}
+
+	// 3. Fallback when DNSCountry is empty: use VPN exit country and never emit a dangling colon.
+	reason, cc := dnsLeakTelemetry(guard.Snapshot{Country: "LV"}, guard.Event{Kind: guard.EvDNSLeak})
+	if cc != "LV" || reason != "DNS resolver country mismatch: exit=LV" {
+		t.Fatalf("fallback exit country failed: reason=%q cc=%q", reason, cc)
+	}
+	reason2, cc2 := dnsLeakTelemetry(guard.Snapshot{}, guard.Event{Kind: guard.EvDNSLeak})
+	if cc2 != "" || reason2 != "DNS resolver country mismatch" || strings.HasSuffix(reason2, ":") {
+		t.Fatalf("empty countries fallback failed: reason=%q cc=%q", reason2, cc2)
+	}
+}

@@ -63,8 +63,12 @@ const (
 	wmTimer        = 0x0113
 	wmApp          = 0x8000
 	waInactive     = 0
-	popW           = 340
-	gap            = 12
+	popW            = 340
+	gap             = 12
+	timerFocusCheck = 1
+	timerReadyCheck = 2
+	readyTimeoutMs  = 1500
+	embedTimeout    = 8 * time.Second
 )
 
 type point struct{ X, Y int32 }
@@ -99,14 +103,17 @@ type wndClassEx struct {
 }
 
 type winPop struct {
-	hwnd     uintptr
-	web      *edge.Chromium
-	thread   uintptr
-	height   int // CSS pixels
-	hiddenAt time.Time
-	shownAt  time.Time
-	fromTop  bool  // the taskbar is at the top: the window hangs down from it
-	workH    int32 // the most the window may be tall on its monitor
+	hwnd          uintptr
+	web           *edge.Chromium
+	thread        uintptr
+	url           string
+	ready         bool
+	reloadedOn401 bool
+	height        int // CSS pixels
+	hiddenAt      time.Time
+	shownAt       time.Time
+	fromTop       bool  // the taskbar is at the top: the window hangs down from it
+	workH         int32 // the most the window may be tall on its monitor
 
 	mu    sync.Mutex
 	queue []func()
@@ -118,13 +125,25 @@ func init() { runtime.LockOSThread() } // the window and its messages live on th
 
 // Popover runs the tray window until cmds closes (Kirins;Gate has exited).
 func Popover(url string, cmds io.Reader) error {
-	p := &winPop{height: 420}
+	p := &winPop{height: 420, url: url}
 	pop = p
 	p.thread, _, _ = pGetCurrentThreadID.Call()
 	if err := p.create(); err != nil {
 		return err
 	}
-	if !p.web.Embed(p.hwnd) {
+	embedDone := make(chan struct{})
+	go func() {
+		select {
+		case <-embedDone:
+			return
+		case <-time.After(embedTimeout):
+			_, _ = os.Stderr.WriteString("WebView2 embed timed out\n")
+			os.Exit(1)
+		}
+	}()
+	embedded := p.web.Embed(p.hwnd)
+	close(embedDone)
+	if !embedded {
 		return errors.New("WebView2 is not available")
 	}
 	if s, err := p.web.GetSettings(); err == nil {
@@ -282,11 +301,19 @@ func (p *winPop) show() {
 	x, y, w, h := p.place()
 	pSetWindowPos.Call(p.hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpShowWindow)
 	pShowWindow.Call(p.hwnd, swShowNormal)
+	_ = p.web.Show()
+	p.web.Resize()
+	_ = p.web.NotifyParentWindowPositionChanged()
 	pSetForegroundWindow.Call(p.hwnd)
 	p.web.Focus()
 	p.shownAt = time.Now()
 	// Backup for the focus check: Windows may refuse to bring us forward.
-	pSetTimer.Call(p.hwnd, 1, 250, 0)
+	pSetTimer.Call(p.hwnd, timerFocusCheck, 250, 0)
+	if !p.ready {
+		p.web.Navigate(p.url)
+		pSetTimer.Call(p.hwnd, timerReadyCheck, readyTimeoutMs, 0)
+		return
+	}
 	p.web.Eval("window.kirinsgateShow && kirinsgateShow()")
 }
 
@@ -294,10 +321,17 @@ func (p *winPop) hide() {
 	if !p.visible() {
 		return
 	}
-	pKillTimer.Call(p.hwnd, 1)
+	pKillTimer.Call(p.hwnd, timerFocusCheck)
+	pKillTimer.Call(p.hwnd, timerReadyCheck)
 	pShowWindow.Call(p.hwnd, swHide)
+	_ = p.web.Hide()
 	p.hiddenAt = time.Now()
 	p.web.Eval("window.kirinsgateHide && kirinsgateHide()")
+}
+
+func (p *winPop) triggerFallback() {
+	p.hide()
+	_, _ = io.WriteString(os.Stdout, "fallback\n")
 }
 
 // resize keeps the edge next to the taskbar in place.
@@ -321,6 +355,9 @@ func (p *winPop) resize(cssH int) {
 		y = r.Bottom - h
 	}
 	pSetWindowPos.Call(p.hwnd, hwndTopmost, uintptr(r.Left), uintptr(y), uintptr(r.Right-r.Left), uintptr(h), swpNoActivate)
+	if p.web != nil {
+		p.web.Resize()
+	}
 }
 
 func (p *winPop) message(s string) {
@@ -332,6 +369,28 @@ func (p *winPop) message(s string) {
 		return
 	}
 	switch m.Op {
+	case "ready":
+		p.ready = true
+		p.reloadedOn401 = false
+		pKillTimer.Call(p.hwnd, timerReadyCheck)
+		if p.visible() {
+			p.web.Eval("window.kirinsgateShow && kirinsgateShow()")
+		}
+	case "reload":
+		if p.url != "" && !p.reloadedOn401 {
+			p.reloadedOn401 = true
+			p.ready = false
+			p.web.Navigate(p.url)
+			if p.visible() {
+				pSetTimer.Call(p.hwnd, timerReadyCheck, readyTimeoutMs, 0)
+			}
+		} else if p.visible() {
+			p.triggerFallback()
+		}
+	case "fallback":
+		if p.visible() {
+			p.triggerFallback()
+		}
 	case "hide":
 		p.hide()
 	case "resize":
@@ -360,9 +419,17 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 				p.hide()
 			}
 		case wmTimer:
-			fg, _, _ := pGetForegroundWindow.Call()
-			if fg != p.hwnd && time.Since(p.shownAt) > 600*time.Millisecond {
-				p.hide()
+			switch wp {
+			case timerFocusCheck:
+				fg, _, _ := pGetForegroundWindow.Call()
+				if fg != p.hwnd && time.Since(p.shownAt) > 600*time.Millisecond {
+					p.hide()
+				}
+			case timerReadyCheck:
+				pKillTimer.Call(p.hwnd, timerReadyCheck)
+				if p.visible() && !p.ready {
+					p.triggerFallback()
+				}
 			}
 			return 0
 		case wmClose:

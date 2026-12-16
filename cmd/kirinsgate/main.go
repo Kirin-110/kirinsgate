@@ -56,8 +56,14 @@ func run(tray bool) {
 		fatal(err)
 	}
 	ui.Lang = app.Language("auto")
-	if supervise() {
-		return
+	if os.Getenv(childEnv) == "" {
+		if checkAlreadyRunning(app.LockPath()) {
+			handleDuplicateLaunch(tray, openPanel, app.Notify)
+			return
+		}
+		if supervise() {
+			return
+		}
 	}
 	lock := flock.New(app.LockPath())
 	ok := false
@@ -67,12 +73,10 @@ func run(tray bool) {
 		}
 	}
 	if !ok {
-		if data, err := os.ReadFile(app.ConfigPath()); err == nil {
-			if c, err := config.Parse(data); err == nil {
-				setupLang(c)
-			}
+		handleDuplicateLaunch(tray, openPanel, app.Notify)
+		if os.Getenv(childEnv) != "" {
+			os.Exit(exitCodeAlreadyRunning)
 		}
-		app.Notify(ui.T("already.t"), ui.T("already.b"))
 		return
 	}
 	defer lock.Unlock()

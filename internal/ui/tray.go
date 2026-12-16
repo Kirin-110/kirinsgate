@@ -34,10 +34,13 @@ type Tray struct {
 	Stats       *app.Stats
 	Onboarding  func() bool // a fresh install: the tray window opens by itself for the first setup
 
-	mu       sync.Mutex
-	lastIcon string
-	snap     guard.Snapshot
-	haveSnap bool
+	mu           sync.Mutex
+	lastIcon     string
+	lastTip      string
+	lastBarTitle string
+	lastPaused   *bool
+	snap         guard.Snapshot
+	haveSnap     bool
 
 	mStatus, mNow, mNow6, mOthers, mAllowed *systray.MenuItem
 	mAllowIP, mAllowCountry, mCheck         *systray.MenuItem
@@ -68,6 +71,7 @@ func (t *Tray) Run() {
 
 func (t *Tray) onReady() {
 	systray.SetTooltip("Kirins;Gate")
+	t.lastTip = "Kirins;Gate"
 	t.setIcon(guard.Snapshot{Config: config.Default()})
 
 	// On macOS and Windows a click on the icon opens the tray window; the menu
@@ -76,7 +80,9 @@ func (t *Tray) onReady() {
 	compact := popoverSupported()
 	var hidden *systray.MenuItem
 	if compact {
-		t.pop = &popover{}
+		t.pop = &popover{
+			OnFallback: func() { go OpenPanel("") },
+		}
 		hidden = systray.AddMenuItem("", "")
 		hidden.Hide()
 	}
@@ -135,6 +141,8 @@ func (t *Tray) onReady() {
 	t.mPForever = t.mPause.AddSubMenuItem(T("pause.forever"), "")
 	t.mUnpause = systray.AddMenuItem(T("unpause"), "")
 	t.mUnpause.Hide()
+	initPaused := false
+	t.lastPaused = &initPaused
 	systray.AddSeparator()
 
 	t.mApps = item(T("apps"))
@@ -180,11 +188,13 @@ func (t *Tray) onReady() {
 	sep()
 	t.mQuit = systray.AddMenuItem(T("quit"), "")
 	if compact {
-		t.pop.send("") // start the window now, so the first click is instant too
+		go t.pop.send("") // start the window now, so the first click is instant too
 		if t.Onboarding != nil && t.Onboarding() {
 			go func() {
 				time.Sleep(4 * time.Second) // the window loads and the first IP check is in
-				t.pop.send("show")
+				if !t.pop.send("show") {
+					OpenPanel("")
+				}
 			}()
 		}
 		systray.SetOnTapped(t.iconClicked)
@@ -221,14 +231,16 @@ func (t *Tray) loop() {
 		case <-t.mAllowCountry.ClickedCh:
 			t.G.AllowCurrentCountry(time.Now())
 		case <-t.mPanel.ClickedCh:
-			OpenPanel("")
+			go OpenPanel("")
 		case <-openClicks:
-			if !t.pop.send("show") {
-				OpenPanel("")
-			}
+			go func() {
+				if !t.pop.send("show") {
+					OpenPanel("")
+				}
+			}()
 		case <-t.mTrust.ClickedCh:
 			t.G.TrustCurrentNetwork(time.Now(), "")
-			OpenPanel("networks") // to give it a name
+			go OpenPanel("networks") // to give it a name
 		case <-t.mReport.ClickedCh:
 			_ = app.OpenURL(app.ReportURL(t.Version))
 		case <-t.mCheck.ClickedCh:
@@ -271,6 +283,9 @@ func (t *Tray) loop() {
 		case <-t.mStudio.ClickedCh:
 			_ = app.OpenURL(app.StudioURL)
 		case <-t.mQuit.ClickedCh:
+			if t.pop != nil {
+				t.pop.stop()
+			}
 			if t.OnQuit != nil {
 				t.OnQuit()
 			}
@@ -280,16 +295,18 @@ func (t *Tray) loop() {
 	}
 }
 
-// iconClicked: a left click on the icon opens the tray window, or the menu if
-// the window can't start.
+// iconClicked: a left click on the icon opens the tray window, or the full
+// panel if the tray window can't start. Never blocks the systray UI thread.
 func (t *Tray) iconClicked() {
 	if rightClick() {
 		return // macOS reports a right click here too; the menu opens on its own
 	}
-	if !t.pop.send("toggle") {
-		systray.SetOnTapped(nil) // from now on a click shows the menu
-		app.Logf("окно в трее не запускается, по клику будет меню")
-	}
+	go func() {
+		if !t.pop.send("toggle") {
+			app.Logf("окно в трее не запускается, открываю панель")
+			OpenPanel("")
+		}
+	}()
 }
 
 // updateCheckEvery: often enough that a fix reaches people the same day.
@@ -433,77 +450,92 @@ func (t *Tray) render(s guard.Snapshot, evs []guard.Event) {
 	}
 
 	t.setIcon(s)
-	t.mStatus.SetTitle(dotFor(ToneOf(s)) + " " + StatusLine(s))
-	switch {
-	case s.Offline:
-		t.mNow.SetTitle(T("now.offline"))
-	case s.IP == "":
-		t.mNow.SetTitle(T("now.unknown"))
-	default:
-		t.mNow.SetTitle(T("now", IPWithCountry(s.IP, s.Country)))
-	}
-	showIf(t.mNow6, s.IP6 != "" && cfg.CheckIPv6)
-	t.mNow6.SetTitle(T("now6", IPWithCountry(s.IP6, s.Country6)))
-	showIf(t.mOthers, len(s.Others) > 0)
-	t.mOthers.SetTitle(T("others", strings.Join(s.Others, ", ")))
-	t.mAllowed.SetTitle(T("allowed.summary", allowedSummary(cfg.Allow)))
-	showIf(t.mDNS, s.DNSLeak)
-	t.mDNS.SetTitle(T("dns.leak", IPWithCountry(s.DNS, s.DNSCountry)))
-	showIf(t.mTrust, s.NetID != "" && s.Network == "" && !s.Paused())
-	if s.Network != "" {
-		t.mAllowed.SetTitle(T("trusted.on", s.Network))
-	}
 	if t.Stats != nil {
 		t.Stats.Record(s.Counters, time.Now())
 	}
 
 	allowed := s.Allowed()
-	showIf(t.mAllowIP, s.IP != "" && !allowed && !s.Paused() && (s.Reason == guard.IPNotAllowed || s.Reason == guard.IPv6Leak))
-	t.mAllowIP.SetTitle(T("allow.ip", s.IP))
-	showIf(t.mAllowCountry, s.Country != "" && !slices.Contains(cfg.Allow.Countries, s.Country) && !s.Paused())
-	t.mAllowCountry.SetTitle(T("allow.country", Country(s.Country)))
-	showIf(t.mPause, !s.Paused())
-	showIf(t.mUnpause, s.Paused())
-
+	paused := s.Paused()
 	running := procs.AppNames(s.Running)
-	if len(running) > 0 {
-		t.mApps.SetTitle(T("apps.running", strings.Join(running, ", ")))
-	} else {
-		t.mApps.SetTitle(T("apps"))
-	}
-	for id, it := range t.appItems {
-		setChecked(it, slices.Contains(cfg.Apps, id))
-	}
-	for i, it := range t.customs {
-		if i < len(cfg.CustomApps) {
-			it.SetTitle("✓ " + T("apps.custom", cfg.CustomApps[i].Name))
-			it.Show()
-		} else {
-			it.Hide()
-		}
+
+	// Only mutate visible Pause/Unpause menu items when paused state actually changes,
+	// avoiding unnecessary Win32 menu modifications that contend with TrackPopupMenu.
+	if t.lastPaused == nil || *t.lastPaused != paused {
+		p := paused
+		t.lastPaused = &p
+		showIf(t.mPause, !paused)
+		showIf(t.mUnpause, paused)
 	}
 
-	if len(s.History) > 0 {
-		for i, it := range t.hist {
-			j := len(s.History) - 1 - i // newest first
-			if j >= 0 {
-				it.SetTitle(EventLine(s.History[j]))
+	// In compact mode (Windows/macOS), all detailed items live under a hidden submenu
+	// and are never shown to the user. Skipping their Win32/Cocoa mutations prevents
+	// background Runner ticks from contending with the right-click context menu.
+	if !popoverSupported() {
+		t.mStatus.SetTitle(dotFor(ToneOf(s)) + " " + StatusLine(s))
+		switch {
+		case s.Offline:
+			t.mNow.SetTitle(T("now.offline"))
+		case s.IP == "":
+			t.mNow.SetTitle(T("now.unknown"))
+		default:
+			t.mNow.SetTitle(T("now", IPWithCountry(s.IP, s.Country)))
+		}
+		showIf(t.mNow6, s.IP6 != "" && cfg.CheckIPv6)
+		t.mNow6.SetTitle(T("now6", IPWithCountry(s.IP6, s.Country6)))
+		showIf(t.mOthers, len(s.Others) > 0)
+		t.mOthers.SetTitle(T("others", strings.Join(s.Others, ", ")))
+		t.mAllowed.SetTitle(T("allowed.summary", allowedSummary(cfg.Allow)))
+		showIf(t.mDNS, s.DNSLeak)
+		t.mDNS.SetTitle(T("dns.leak", IPWithCountry(s.DNS, s.DNSCountry)))
+		showIf(t.mTrust, s.NetID != "" && s.Network == "" && !paused)
+		if s.Network != "" {
+			t.mAllowed.SetTitle(T("trusted.on", s.Network))
+		}
+
+		showIf(t.mAllowIP, s.IP != "" && !allowed && !paused && (s.Reason == guard.IPNotAllowed || s.Reason == guard.IPv6Leak))
+		t.mAllowIP.SetTitle(T("allow.ip", s.IP))
+		showIf(t.mAllowCountry, s.Country != "" && !slices.Contains(cfg.Allow.Countries, s.Country) && !paused)
+		t.mAllowCountry.SetTitle(T("allow.country", Country(s.Country)))
+
+		if len(running) > 0 {
+			t.mApps.SetTitle(T("apps.running", strings.Join(running, ", ")))
+		} else {
+			t.mApps.SetTitle(T("apps"))
+		}
+		for id, it := range t.appItems {
+			setChecked(it, slices.Contains(cfg.Apps, id))
+		}
+		for i, it := range t.customs {
+			if i < len(cfg.CustomApps) {
+				it.SetTitle("✓ " + T("apps.custom", cfg.CustomApps[i].Name))
 				it.Show()
 			} else {
 				it.Hide()
 			}
 		}
-	}
 
-	// Autostart can also be switched from the CLI, so the tick is re-read every time.
-	setChecked(t.mAutostart, app.AutostartEnabled())
-	setChecked(t.mBarIP, cfg.MenuBar == "ip")
-	setChecked(t.mBarCountry, cfg.MenuBar == "country")
-	setChecked(t.mBarIcon, cfg.MenuBar == "icon")
+		if len(s.History) > 0 {
+			for i, it := range t.hist {
+				j := len(s.History) - 1 - i // newest first
+				if j >= 0 {
+					it.SetTitle(EventLine(s.History[j]))
+					it.Show()
+				} else {
+					it.Hide()
+				}
+			}
+		}
+
+		// Autostart can also be switched from the CLI, so the tick is re-read every time.
+		setChecked(t.mAutostart, app.AutostartEnabled())
+		setChecked(t.mBarIP, cfg.MenuBar == "ip")
+		setChecked(t.mBarCountry, cfg.MenuBar == "country")
+		setChecked(t.mBarIcon, cfg.MenuBar == "icon")
+	}
 
 	app.WriteState(app.State{
 		Status: statusName(s.Status), Line: StatusLine(s), IP: s.IP, Country: s.Country,
-		Allowed: allowed, Apps: running, Frozen: s.Frozen, Paused: s.Paused(),
+		Allowed: allowed, Apps: running, Frozen: s.Frozen, Paused: paused,
 	})
 }
 
@@ -556,27 +588,8 @@ func barText(s guard.Snapshot) string {
 	return b.String()
 }
 
-func (t *Tray) setIcon(s guard.Snapshot) {
+func tooltipFor(s guard.Snapshot) string {
 	tone := ToneOf(s)
-	cc := s.Country
-	if s.Config.MenuBar == "icon" || s.Offline {
-		cc = ""
-	}
-	key := fmt.Sprint(tone, cc)
-	if runtime.GOOS == "darwin" {
-		if key != t.lastIcon {
-			systray.SetIcon(Dot(tone))
-		}
-		systray.SetTitle(barText(s))
-	} else if key != t.lastIcon {
-		if runtime.GOOS == "windows" {
-			systray.SetIcon(ICO(Badge(tone, cc, 16), Badge(tone, cc, 32), Badge(tone, cc, 48)))
-		} else {
-			systray.SetIcon(pngBytes(Badge(tone, cc, 64)))
-		}
-	}
-	t.lastIcon = key
-
 	tip := map[Tone]string{Gray: T("tip.paused"), Green: T("tip.ok"), Amber: T("tip.frozen"), Red: T("tip.blocked")}[tone]
 	if s.Status == guard.Starting && !s.Paused() {
 		tip = "Kirins;Gate: " + T("starting")
@@ -588,7 +601,37 @@ func (t *Tray) setIcon(s guard.Snapshot) {
 			tip += "\n" + IPWithCountry(s.IP, s.Country)
 		}
 	}
-	systray.SetTooltip(tip)
+	return tip
+}
+
+func (t *Tray) setIcon(s guard.Snapshot) {
+	tone := ToneOf(s)
+	cc := s.Country
+	if s.Config.MenuBar == "icon" || s.Offline {
+		cc = ""
+	}
+	key := fmt.Sprint(tone, cc)
+	if runtime.GOOS == "darwin" {
+		if key != t.lastIcon {
+			systray.SetIcon(Dot(tone))
+		}
+		if bar := barText(s); bar != t.lastBarTitle {
+			t.lastBarTitle = bar
+			systray.SetTitle(bar)
+		}
+	} else if key != t.lastIcon {
+		if runtime.GOOS == "windows" {
+			systray.SetIcon(ICO(Badge(tone, cc, 16), Badge(tone, cc, 32), Badge(tone, cc, 48)))
+		} else {
+			systray.SetIcon(pngBytes(Badge(tone, cc, 64)))
+		}
+	}
+	t.lastIcon = key
+
+	if tip := tooltipFor(s); tip != t.lastTip {
+		t.lastTip = tip
+		systray.SetTooltip(tip)
+	}
 }
 
 // HeadlessRender logs and notifies without a tray icon (kirinsgate headless).

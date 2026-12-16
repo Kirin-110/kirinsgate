@@ -487,6 +487,16 @@ func TestDNSLeak(t *testing.T) {
 	if !h.had(EvDNSLeak) || !h.g.Snapshot(h.now).DNSLeak {
 		t.Fatal("no DNS leak warning")
 	}
+	var leakEv Event
+	for _, ev := range h.events {
+		if ev.Kind == EvDNSLeak {
+			leakEv = ev
+			break
+		}
+	}
+	if leakEv.DNS != "95.24.0.53" || leakEv.DNSCountry != "RU" || leakEv.IP != "95.24.0.53" || leakEv.Country != "RU" {
+		t.Fatalf("EvDNSLeak missing DNS/country fields: %+v", leakEv)
+	}
 	h.events = nil
 	h.step(5 * time.Second)
 	h.probeFull(leak)

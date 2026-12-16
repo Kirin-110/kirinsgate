@@ -9,15 +9,68 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/Kirin-110/kirinsgate/internal/app"
 	"github.com/Kirin-110/kirinsgate/internal/config"
 	"github.com/Kirin-110/kirinsgate/internal/procs"
 	"github.com/Kirin-110/kirinsgate/internal/ui"
 )
 
-const childEnv = "KIRINSGATE_CHILD"
+const (
+	childEnv               = "KIRINSGATE_CHILD"
+	exitCodeAlreadyRunning = 42
+)
 
 func holdLedgerPath() string { return filepath.Join(app.Dir(), "hold.json") }
+
+// checkAlreadyRunning performs a fast non-blocking flock probe to see if another
+// Kirins;Gate instance already holds the daemon lock. If free, the lock is
+// released immediately so the real child can acquire it.
+func checkAlreadyRunning(lockPath string) bool {
+	lock := flock.New(lockPath)
+	ok, err := lock.TryLock()
+	if err != nil {
+		return false
+	}
+	if ok {
+		_ = lock.Unlock()
+		return false
+	}
+	return true
+}
+
+func handleDuplicateLaunch(tray bool, openPanelFn func(string) error, notifyFn func(string, string)) {
+	if data, err := os.ReadFile(app.ConfigPath()); err == nil {
+		if c, err := config.Parse(data); err == nil {
+			setupLang(c)
+		}
+	}
+	if tray {
+		if err := openPanelFn(""); err == nil {
+			return
+		}
+	}
+	notifyFn(ui.T("already.t"), ui.T("already.b"))
+}
+
+// shouldReleaseOnChildExit determines whether supervise should stop after a child
+// exits and whether it is safe to release the hold ledger and stale canary.
+// Exit code 42 means the child never acquired the daemon lock (duplicate launch),
+// so the supervisor must exit without touching the running instance's state.
+func shouldReleaseOnChildExit(err error) (stop bool, release bool) {
+	if err == nil {
+		return true, true
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return true, true
+	}
+	if exit.ExitCode() == exitCodeAlreadyRunning {
+		return true, false
+	}
+	return false, false
+}
 
 // supervise runs Kirins;Gate as a child process and restarts it if it crashes.
 // Fail-closed watchdog: if the child exits unexpectedly, the supervisor immediately
@@ -54,10 +107,11 @@ func supervise() bool {
 			procs.ReleaseStaleCanary(app.CanaryRecordPath())
 			return true
 		}
-		var exit *exec.ExitError
-		if err == nil || !errors.As(err, &exit) {
-			procs.ReleaseLedger(holdLedgerPath())
-			procs.ReleaseStaleCanary(app.CanaryRecordPath())
+		if stop, release := shouldReleaseOnChildExit(err); stop {
+			if release {
+				procs.ReleaseLedger(holdLedgerPath())
+				procs.ReleaseStaleCanary(app.CanaryRecordPath())
+			}
 			return true
 		}
 

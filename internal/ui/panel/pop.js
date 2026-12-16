@@ -63,6 +63,8 @@ const br = (s) => esc(s).replace(/\n/g, "<br>");
 
 let S = null;
 let lastHTML = "";
+let readySent = false;
+let authReloads = 0;
 let pauseOpen = false, notesOpen = false, hiddenUpdate = "";
 let timer = null, inTimer = null;
 
@@ -220,6 +222,10 @@ function render() {
   lastHTML = html;
   document.getElementById("pop").innerHTML = html;
   fit();
+  if (!readySent) {
+    readySent = true;
+    native({ op: "ready" });
+  }
 }
 
 // Tell the native window how tall the content is.
@@ -235,11 +241,28 @@ function fit() {
 async function refresh() {
   try {
     const r = await fetch("/api/state");
-    if (!r.ok) return;
+    if (r.status === 401) {
+      console.error("kirinsgate popover: /api/state returned 401");
+      if (authReloads < 1) {
+        authReloads++;
+        if (window.webkit?.messageHandlers?.kirinsgate || window.chrome?.webview) native({ op: "reload" });
+        else location.reload();
+      } else if (S == null) {
+        native({ op: "fallback" });
+      }
+      return;
+    }
+    if (!r.ok) {
+      console.error("kirinsgate popover: /api/state HTTP", r.status);
+      return;
+    }
     S = await r.json();
+    authReloads = 0;
     document.documentElement.lang = S.lang;
     render();
-  } catch (_) { /* Kirins;Gate is restarting */ }
+  } catch (err) {
+    console.error("kirinsgate popover: /api/state failed", err);
+  }
 }
 
 let toastTimer;
@@ -305,6 +328,7 @@ window.kirinsgateShow = () => {
   pop.classList.add("in");
   clearTimeout(inTimer);
   inTimer = setTimeout(() => pop.classList.remove("in"), 600);
+  if (S == null) lastHTML = "";
   refresh();
   clearInterval(timer);
   timer = setInterval(refresh, 1000);

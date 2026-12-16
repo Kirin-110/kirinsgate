@@ -432,7 +432,7 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 	if g.cfg.DNSCheck == "warn" && !g.trusted() && g.dnsLeak(g.cfg.EffectiveAllow()) {
 		if k := g.netID + "|" + g.dnsCC; k != g.dnsWarned {
 			g.dnsWarned = k
-			g.emit(now, Event{Kind: EvDNSLeak, IP: g.dns, Country: g.dnsCC, Notify: true})
+			g.emit(now, Event{Kind: EvDNSLeak, IP: g.dns, Country: g.dnsCC, DNS: g.dns, DNSCountry: g.dnsCC, Notify: true})
 		}
 	}
 	g.reevaluateAll(now)

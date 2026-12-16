@@ -8,6 +8,17 @@ import (
 	"path/filepath"
 )
 
+func edgeArgs(url, profile string) []string {
+	return []string{
+		"--app=" + url,
+		fmt.Sprintf("--window-size=%d,%d", Width, Height),
+		"--user-data-dir=" + profile,
+		"--no-first-run",
+		"--no-proxy-server",
+		"--disable-features=Translate",
+	}
+}
+
 // Open shows the panel as an Edge "app" window: no tabs or address bar, its own
 // window in the taskbar. Edge ships with every Windows 10/11, so nothing extra
 // is needed. A separate profile folder keeps it away from the user's own Edge.
@@ -17,8 +28,7 @@ func Open(url, _, _, _ string) error {
 		return errors.New("Microsoft Edge not found")
 	}
 	profile := filepath.Join(os.Getenv("LOCALAPPDATA"), "KirinsGate", "panel-profile")
-	cmd := exec.Command(edge, "--app="+url, fmt.Sprintf("--window-size=%d,%d", Width, Height),
-		"--user-data-dir="+profile, "--no-first-run", "--disable-features=Translate")
+	cmd := exec.Command(edge, edgeArgs(url, profile)...)
 	return cmd.Start()
 }
 
