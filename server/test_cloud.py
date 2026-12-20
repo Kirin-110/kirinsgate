@@ -75,6 +75,11 @@ class CloudServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(clean["score"], 100)
 
+        code, _ = self.req("POST", "/api/ping", {"v": "0.2.0", "os": "android"})
+        self.assertEqual(code, 200)
+        code, _ = self.req("POST", "/api/ping", {"v": "0.2.0", "os": "unknown_os"})
+        self.assertEqual(code, 400)
+
         # Verify PoP-accurate DB-IP Country Lite lookup
         with urllib.request.urlopen(self.base + "/api/geo/172.69.188.75", timeout=5) as resp:
             self.assertEqual(resp.read().decode().strip(), "LT")
