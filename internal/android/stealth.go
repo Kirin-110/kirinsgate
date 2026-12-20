@@ -16,8 +16,8 @@ import (
 
 const (
 	// DefaultSharedPrefsPath is the SELinux-safe SharedPreferences XML path read by
-	// Stage 2's LSPosed module via XSharedPreferences (when the APK is installed).
-	DefaultSharedPrefsPath = "/data/user_de/0/io.kirinsgate.android/shared_prefs/kg_stealth.xml"
+	// Stage 2's LSPosed module via XSharedPreferences("com.kirinsgate.android", "stealth_profile").
+	DefaultSharedPrefsPath = "/data/user/0/com.kirinsgate.android/shared_prefs/stealth_profile.xml"
 
 	stealthProfileFilename = "stealth-profile.json"
 	stealthFlagsFilename   = "stealth-flags.json"

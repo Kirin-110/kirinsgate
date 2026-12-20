@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kirins;Gate</string>
+    <string name="tile_label">Kirins;Gate</string>
+    <string name="xposed_description">Scoped per-app mobile stealth spoofer (SIM, Wi-Fi, GPS, TimeZone/Locale, Network/VPN, BLE, Identity) paired with the Kirins;Gate root kill-switch daemon. Select ONLY protected user apps — never system_server or GMS.</string>
+</resources>

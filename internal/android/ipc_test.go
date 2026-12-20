@@ -231,4 +231,60 @@ func TestIPCServerEndpointsAuthAndTelemetry(t *testing.T) {
 	if ev.OS != "android" || ev.Event != "hook_failed" || ev.Severity != "warn" || !strings.Contains(ev.Reason, "sdk=37") {
 		t.Fatalf("unexpected hook_failed telemetry event: %+v", ev)
 	}
+	tlMu.Unlock()
+
+	// 8. Unauthenticated POST /api/hook-event (SELinux-safe path from inside hooked app):
+	//    - rejects system/GMS package with 400
+	//    - accepts valid user app package without admin token -> records telemetry
+	//    - deduplicates repeat within cooldown
+	postHookEvent := func(body map[string]any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		resp, err := client.Post(baseURL+"/api/hook-event", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("POST /api/hook-event: %v", err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	code, _ = postHookEvent(map[string]any{
+		"package": "com.google.android.gms",
+		"hook":    "LocationHooks.getLastKnownLocation",
+		"sdk_int": 36,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for GMS hook-event, got %d", code)
+	}
+
+	code, evOut := postHookEvent(map[string]any{
+		"package": "com.anthropic.claude",
+		"hook":    "LocationHooks.getCurrentLocation",
+		"sdk_int": 37,
+		"error":   "NoSuchMethodError",
+	})
+	if code != http.StatusOK || evOut["ok"] != true || evOut["recorded"] != true {
+		t.Fatalf("valid /api/hook-event unexpected: code=%d out=%+v", code, evOut)
+	}
+
+	// Duplicate event is deduped cleanly.
+	code, evOut2 := postHookEvent(map[string]any{
+		"package": "com.anthropic.claude",
+		"hook":    "LocationHooks.getCurrentLocation",
+		"sdk_int": 37,
+		"error":   "NoSuchMethodError",
+	})
+	if code != http.StatusOK || evOut2["deduped"] != true {
+		t.Fatalf("expected deduped=true on repeat hook-event, got code=%d out=%+v", code, evOut2)
+	}
+
+	if err := tl.FlushOnce(ctx); err != nil {
+		t.Fatalf("telemetry FlushOnce(2): %v", err)
+	}
+	tlMu.Lock()
+	if len(gotTelemetry) != 2 {
+		t.Fatalf("expected 2 total telemetry events, got %d", len(gotTelemetry))
+	}
 }

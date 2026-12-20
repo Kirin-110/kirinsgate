@@ -28,7 +28,11 @@ const (
 	// DefaultIPCAddr is the loopback-only HTTP IPC address for the Android daemon.
 	DefaultIPCAddr = "127.0.0.1:47835"
 
-	panelInfoFilename = "panel.json"
+	panelInfoFilename      = "panel.json"
+	hookEventMaxBytes      = 4096
+	hookEventRateLimit     = 10
+	hookEventRateWindow    = time.Minute
+	hookEventDedupCooldown = 5 * time.Minute
 )
 
 // PanelInfo is persisted in <dataDir>/panel.json (mode 0600) so the Android Compose UI
@@ -98,6 +102,10 @@ type IPCServer struct {
 	flags          StealthFlags
 	profile        *StealthProfile
 	lastStealthKey string
+
+	hookRateMu    sync.Mutex
+	hookEventsAt  []time.Time
+	hookDedupSeen map[string]time.Time
 }
 
 // Start binds strictly to 127.0.0.1, generates a 256-bit random token, writes panel.json
@@ -150,6 +158,7 @@ func (s *IPCServer) Start(ctx context.Context) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("POST /api/hook-event", s.handleHookEvent)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/do", s.handleDo)
 
@@ -243,7 +252,8 @@ func (s *IPCServer) middleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 
-		if r.Method == http.MethodGet && r.URL.Path == "/api/health" {
+		if (r.Method == http.MethodGet && r.URL.Path == "/api/health") ||
+			(r.Method == http.MethodPost && r.URL.Path == "/api/hook-event") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -656,25 +666,9 @@ func (s *IPCServer) execAction(ctx context.Context, req doRequest) (map[string]a
 		return map[string]any{"ok": true, "stealth_flags": flags}, nil
 
 	case "report_hook_failure":
-		pkg := strings.TrimSpace(req.Package)
-		hook := strings.TrimSpace(req.Hook)
-		errMsg := strings.TrimSpace(req.Error)
-		if hook == "" {
-			return nil, errors.New("hook name is required")
-		}
-		sev := "warn"
-		if strings.EqualFold(strings.TrimSpace(req.Severity), "critical") {
-			sev = "critical"
-		}
-		reason := fmt.Sprintf("pkg=%s hook=%s sdk=%d", pkg, hook, req.SDKInt)
-		if errMsg != "" {
-			reason += " err=" + errMsg
-		}
-		app.Logf("lsposed hook_failed [%s]: %s", sev, app.Mask(reason))
-		recorded := false
-		if s.Telemetry != nil {
-			snap := s.G.Snapshot(now)
-			recorded = s.Telemetry.Record(snap.Config, &snap, sev, "hook_failed", reason, snap.Country, 0)
+		recorded, err := s.recordHookFailure(now, req.Package, req.Hook, req.SDKInt, req.Error, req.Severity)
+		if err != nil {
+			return nil, err
 		}
 		return map[string]any{"ok": true, "recorded": recorded}, nil
 
@@ -849,6 +843,134 @@ func (s *IPCServer) calibrateDNS(ctx context.Context) map[string]any {
 		"dns_blocked_countries": outBlocked,
 		"ipv6_detected":         ipv6Detected,
 	}
+}
+
+func (s *IPCServer) recordHookFailure(now time.Time, rawPkg, rawHook string, sdkInt int, rawErr, rawSev string) (bool, error) {
+	pkg := strings.TrimSpace(rawPkg)
+	hook := strings.TrimSpace(rawHook)
+	errMsg := strings.TrimSpace(rawErr)
+	if hook == "" || len(hook) > 128 || !isSafeHookName(hook) {
+		return false, errors.New("valid hook name is required")
+	}
+	if pkg != "" && (len(pkg) > 128 || !IsPackageName(pkg) || IsBlockedSystemPackage(pkg)) {
+		return false, fmt.Errorf("invalid package name: %q", pkg)
+	}
+	if sdkInt < 0 || sdkInt > 100 {
+		return false, errors.New("sdk_int out of range")
+	}
+	if len(errMsg) > 200 {
+		errMsg = errMsg[:200]
+	}
+	sev := "warn"
+	if strings.EqualFold(strings.TrimSpace(rawSev), "critical") {
+		sev = "critical"
+	}
+	reason := fmt.Sprintf("pkg=%s hook=%s sdk=%d", pkg, hook, sdkInt)
+	if errMsg != "" {
+		reason += " err=" + errMsg
+	}
+	app.Logf("lsposed hook_failed [%s]: %s", sev, app.Mask(reason))
+	recorded := false
+	if s.Telemetry != nil {
+		snap := s.G.Snapshot(now)
+		recorded = s.Telemetry.Record(snap.Config, &snap, sev, "hook_failed", reason, snap.Country, 0)
+	}
+	return recorded, nil
+}
+
+func isSafeHookName(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-' || r == ':' || r == '$' || r == '/':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+type hookEventRequest struct {
+	Package  string `json:"package"`
+	Hook     string `json:"hook"`
+	SDKInt   int    `json:"sdk_int"`
+	Error    string `json:"error"`
+	Severity string `json:"severity"`
+}
+
+// handleHookEvent accepts unauthenticated, strictly rate-limited and validated
+// hook_failed diagnostic reports on 127.0.0.1 so scoped LSPosed hooks inside protected
+// apps can report Android 16/17 API mismatches without accessing the admin token in /data/adb/.
+func (s *IPCServer) handleHookEvent(w http.ResponseWriter, r *http.Request) {
+	var req hookEventRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, hookEventMaxBytes)).Decode(&req); err != nil {
+		writeIPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+	pkg := strings.TrimSpace(req.Package)
+	hook := strings.TrimSpace(req.Hook)
+	if pkg == "" || !IsPackageName(pkg) || IsBlockedSystemPackage(pkg) || len(pkg) > 128 {
+		writeIPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "valid package name is required"})
+		return
+	}
+	if hook == "" || len(hook) > 128 || !isSafeHookName(hook) {
+		writeIPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "valid hook name is required"})
+		return
+	}
+
+	now := time.Now()
+	allowed, deduped := s.allowHookEvent(now, pkg+"|"+hook)
+	if !allowed {
+		writeIPCJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
+		return
+	}
+	if deduped {
+		writeIPCJSON(w, http.StatusOK, map[string]any{"ok": true, "recorded": false, "deduped": true})
+		return
+	}
+
+	recorded, err := s.recordHookFailure(now, pkg, hook, req.SDKInt, req.Error, req.Severity)
+	if err != nil {
+		writeIPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, map[string]any{"ok": true, "recorded": recorded})
+}
+
+func (s *IPCServer) allowHookEvent(now time.Time, dedupKey string) (allowed bool, deduped bool) {
+	s.hookRateMu.Lock()
+	defer s.hookRateMu.Unlock()
+
+	if s.hookDedupSeen == nil {
+		s.hookDedupSeen = map[string]time.Time{}
+	}
+	cutoff := now.Add(-hookEventRateWindow)
+	kept := s.hookEventsAt[:0]
+	for _, ts := range s.hookEventsAt {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	s.hookEventsAt = kept
+	if len(s.hookEventsAt) >= hookEventRateLimit {
+		return false, false
+	}
+	if prev, ok := s.hookDedupSeen[dedupKey]; ok && now.Sub(prev) < hookEventDedupCooldown {
+		return true, true
+	}
+	s.hookEventsAt = append(s.hookEventsAt, now)
+	s.hookDedupSeen[dedupKey] = now
+	// Prune dedup map if large.
+	if len(s.hookDedupSeen) > 256 {
+		for k, ts := range s.hookDedupSeen {
+			if now.Sub(ts) >= hookEventDedupCooldown {
+				delete(s.hookDedupSeen, k)
+			}
+		}
+	}
+	return true, false
 }
 
 func nonNilSlice(in []string) []string {
