@@ -102,6 +102,52 @@ class StealthConfigTest {
     fun invalidOrEmptyPrefsReturnsNull() {
         assertNull(StealthConfigReader.parseFromMap(emptyMap()))
         assertNull(StealthConfigReader.parseFromMap(mapOf("country" to "INVALID")))
+        assertNull(StealthConfigReader.parseFromJson("{}"))
+    }
+
+    @Test
+    fun fallsBackToLoopbackSocketWhenXSharedPreferencesIsBlockedBySelinux() {
+        var now = 1_000L
+        var loopbackCalls = 0
+        var activeJson = """
+            {"country":"SG","timezone":"Asia/Singapore","locale":"en_SG","lat":1.3521,"lon":103.8198,"mcc":"525","mnc":"01","operator_name":"Singtel","flags":{"telephony":true,"wifi":true,"location":true,"time_locale":true,"network":true,"bluetooth":true,"identity":false},"protected_packages":["com.kirinsgate.probe"],"updated_at":"2026-12-20T13:50:00Z"}
+        """.trimIndent()
+
+        val reader = StealthConfigReader(
+            reloadIntervalMs = 5_000L,
+            nowProvider = { now },
+            rawLoader = { null }, // simulates SELinux unlabeled denial on XSharedPreferences
+            loopbackLoader = {
+                loopbackCalls++
+                activeJson
+            }
+        )
+
+        val p1 = reader.current(forceReload = true)
+        assertNotNull(p1)
+        assertEquals("SG", p1!!.country)
+        assertEquals(StealthConfigReader.SOURCE_LOOPBACK, reader.lastSource)
+        assertEquals(1, loopbackCalls)
+
+        // Within 5s TTL -> uses cache with 0 extra socket calls.
+        now = 4_000L
+        assertEquals("SG", reader.current()!!.country)
+        assertEquals(1, loopbackCalls)
+
+        // After 5s TTL -> triggers non-blocking background refresh and picks up LV.
+        activeJson = """
+            {"country":"LV","timezone":"Europe/Riga","locale":"lv_LV","lat":56.9496,"lon":24.1052,"mcc":"247","mnc":"01","operator_name":"LMT","flags":{"telephony":true,"wifi":true,"location":true,"time_locale":true,"network":true,"bluetooth":true,"identity":true},"protected_packages":["com.kirinsgate.probe"],"updated_at":"2026-12-20T13:55:00Z"}
+        """.trimIndent()
+        now = 7_000L
+        reader.current() // returns cached immediately, spawns background refresh
+        // Wait briefly for daemon background refresh thread to complete.
+        val deadline = System.currentTimeMillis() + 1000L
+        while (reader.current()!!.country != "LV" && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals("LV", reader.current()!!.country)
+        assertTrue(reader.current()!!.flags.identity)
+        assertEquals(2, loopbackCalls)
     }
 
     @Test

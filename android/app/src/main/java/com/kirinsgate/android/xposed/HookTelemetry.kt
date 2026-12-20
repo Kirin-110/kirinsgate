@@ -2,8 +2,6 @@ package com.kirinsgate.android.xposed
 
 import android.os.Build
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -105,21 +103,13 @@ object HookTelemetry {
     private fun postToLocalDaemon(event: HookFailureEvent) {
         executor.execute {
             runCatching {
-                val payload = encodeEventJson(event).toByteArray(Charsets.UTF_8)
-                val conn = (URL(DEFAULT_HOOK_EVENT_URL).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 1500
-                    readTimeout = 1500
-                    doOutput = true
-                    useCaches = false
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                try {
-                    conn.outputStream.use { it.write(payload) }
-                    conn.responseCode
-                } finally {
-                    conn.disconnect()
-                }
+                LoopbackHttp.postJson(
+                    host = LoopbackHttp.DEFAULT_HOST,
+                    port = LoopbackHttp.DEFAULT_PORT,
+                    path = "/api/hook-event",
+                    jsonBody = encodeEventJson(event),
+                    timeoutMs = LoopbackHttp.DEFAULT_TIMEOUT_MS
+                )
             }
         }
     }

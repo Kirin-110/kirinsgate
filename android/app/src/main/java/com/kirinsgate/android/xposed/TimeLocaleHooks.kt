@@ -3,6 +3,7 @@ package com.kirinsgate.android.xposed
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.LocaleList
+import android.system.Os
 import com.kirinsgate.android.model.StealthProfile
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -21,14 +22,16 @@ object TimeLocaleHooks {
             reader.current()?.takeIf { it.isValid() && it.flags.timeLocale }
         }
 
-        // Apply immediately at app process startup so early WebView/Intl init picks it up.
+        // Apply immediately at app process startup (including native TZ env) so early
+        // ICU / Chromium WebView Intl.DateTimeFormat & navigator.language pick up VPN country.
         HookTelemetry.safeHook(pkg, GROUP, "initDefaults") {
             activeProfile()?.let { p ->
                 val tz = TimeZone.getTimeZone(p.timezone)
                 if (tz.id == p.timezone) {
-                    TimeZone.setDefault(tz)
+                    runCatching { TimeZone.setDefault(tz) }
+                    runCatching { Os.setenv("TZ", p.timezone, true) }
                 }
-                Locale.setDefault(HookGuardrails.parseLocale(p.locale))
+                runCatching { Locale.setDefault(HookGuardrails.parseLocale(p.locale)) }
             }
         }
 

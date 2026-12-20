@@ -6,15 +6,23 @@ import com.kirinsgate.android.model.StealthFlags
 import com.kirinsgate.android.model.StealthProfile
 import de.robv.android.xposed.XSharedPreferences
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * SELinux-safe reader for `XSharedPreferences("com.kirinsgate.android", "stealth_profile")`.
- * Protected apps never touch `/data/adb/`.
+ * Loads the active [StealthProfile] for scoped LSPosed hooks:
+ * 1. Tries `XSharedPreferences("com.kirinsgate.android", "stealth_profile")` first.
+ * 2. If `XSharedPreferences` is empty/unreadable (e.g. SELinux `u:object_r:unlabeled:s0`
+ *    on Android 16 + Zygisk Next + LSPosed), falls back to the daemon's read-only loopback
+ *    endpoint `GET http://127.0.0.1:47835/api/stealth-profile` via raw [LoopbackHttp].
+ *
+ * Uses a 5-second cache and non-blocking background refresh for loopback mode so active
+ * hooks never stall UI threads while still picking up VPN country switches live.
  */
 class StealthConfigReader(
-    private val reloadIntervalMs: Long = 3_000L,
+    private val reloadIntervalMs: Long = DEFAULT_RELOAD_INTERVAL_MS,
     private val nowProvider: () -> Long = System::currentTimeMillis,
-    private val rawLoader: () -> Map<String, Any?>? = ::loadFromXSharedPreferences
+    private val rawLoader: () -> Map<String, Any?>? = ::loadFromXSharedPreferences,
+    private val loopbackLoader: () -> String? = ::loadFromLoopbackSocket
 ) {
     @Volatile
     private var lastLoadedAt: Long = 0L
@@ -22,19 +30,83 @@ class StealthConfigReader(
     @Volatile
     private var cachedProfile: StealthProfile? = null
 
+    @Volatile
+    var lastSource: String = SOURCE_NONE
+        private set
+
+    private val bgRefreshInFlight = AtomicBoolean(false)
+
     fun current(forceReload: Boolean = false): StealthProfile? {
         val now = nowProvider()
         if (!forceReload && lastLoadedAt > 0L && (now - lastLoadedAt) < reloadIntervalMs) {
             return cachedProfile
         }
-        val raw = runCatching { rawLoader() }.getOrNull()
-        val parsed = if (raw != null) parseFromMap(raw) else null
-        cachedProfile = parsed
+
+        // When already running in loopback mode with a valid cached profile, refresh
+        // asynchronously so sensor/UI calls never wait on socket I/O.
+        if (!forceReload && lastSource == SOURCE_LOOPBACK && cachedProfile != null) {
+            triggerBackgroundLoopbackRefresh()
+            return cachedProfile
+        }
+
+        return reloadSync(now)
+    }
+
+    private fun reloadSync(now: Long): StealthProfile? {
+        // If we haven't already locked into loopback fallback, try XSharedPreferences first.
+        if (lastSource != SOURCE_LOOPBACK) {
+            val raw = runCatching { rawLoader() }.getOrNull()
+            val fromPrefs = if (raw != null) parseFromMap(raw) else null
+            if (fromPrefs != null && fromPrefs.isValid()) {
+                cachedProfile = fromPrefs
+                lastLoadedAt = now
+                lastSource = SOURCE_XSHAREDPREFS
+                return fromPrefs
+            }
+        }
+
+        // Fallback (or primary when XSharedPreferences is SELinux-blocked): loopback raw socket.
+        val body = runCatching { loopbackLoader() }.getOrNull()
+        val fromLoopback = if (!body.isNullOrBlank()) parseFromJson(body) else null
+        if (fromLoopback != null && fromLoopback.isValid()) {
+            cachedProfile = fromLoopback
+            lastLoadedAt = now
+            lastSource = SOURCE_LOOPBACK
+            return fromLoopback
+        }
+
         lastLoadedAt = now
-        return parsed
+        return cachedProfile
+    }
+
+    private fun triggerBackgroundLoopbackRefresh() {
+        if (!bgRefreshInFlight.compareAndSet(false, true)) return
+        val t = Thread({
+            try {
+                val body = runCatching { loopbackLoader() }.getOrNull()
+                val parsed = if (!body.isNullOrBlank()) parseFromJson(body) else null
+                if (parsed != null && parsed.isValid()) {
+                    cachedProfile = parsed
+                    lastSource = SOURCE_LOOPBACK
+                }
+                lastLoadedAt = nowProvider()
+            } catch (_: Throwable) {
+                // Keep last known good profile.
+            } finally {
+                bgRefreshInFlight.set(false)
+            }
+        }, "kg-stealth-refresh").apply {
+            isDaemon = true
+        }
+        t.start()
     }
 
     companion object {
+        const val DEFAULT_RELOAD_INTERVAL_MS = 5_000L
+        const val SOURCE_NONE = "none"
+        const val SOURCE_XSHAREDPREFS = "xsharedprefs"
+        const val SOURCE_LOOPBACK = "loopback"
+
         @Volatile
         private var xPrefs: XSharedPreferences? = null
 
@@ -52,8 +124,27 @@ class StealthConfigReader(
             return all
         }
 
+        private fun loadFromLoopbackSocket(): String? = LoopbackHttp.getOffMainThread(
+            host = LoopbackHttp.DEFAULT_HOST,
+            port = LoopbackHttp.DEFAULT_PORT,
+            path = "/api/stealth-profile",
+            timeoutMs = LoopbackHttp.DEFAULT_TIMEOUT_MS
+        )
+
+        fun parseFromJson(rawJson: String): StealthProfile? {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty() || trimmed == "{}") return null
+            return runCatching {
+                val parsed = DaemonClient.parseStealthProfile(JSONObject(trimmed))
+                parsed?.copy(
+                    protectedPackages = parsed.protectedPackages.filterNot {
+                        HookGuardrails.isBlockedPackage(it)
+                    }
+                )
+            }.getOrNull()
+        }
+
         fun parseFromMap(values: Map<String, Any?>): StealthProfile? {
-            // Prefer flat keys (identical to internal/android/stealth.go XML), falling back to profile_json.
             val country = (values[StealthPrefsStore.KEY_COUNTRY] as? String)?.trim()?.uppercase().orEmpty()
             val timezone = (values[StealthPrefsStore.KEY_TIMEZONE] as? String)?.trim().orEmpty()
             val locale = (values[StealthPrefsStore.KEY_LOCALE] as? String)?.trim().orEmpty()
@@ -91,14 +182,7 @@ class StealthConfigReader(
 
             val jsonStr = (values[StealthPrefsStore.KEY_PROFILE_JSON] as? String)?.trim().orEmpty()
             if (jsonStr.isNotEmpty()) {
-                return runCatching {
-                    val parsed = DaemonClient.parseStealthProfile(JSONObject(jsonStr))
-                    parsed?.copy(
-                        protectedPackages = parsed.protectedPackages.filterNot {
-                            HookGuardrails.isBlockedPackage(it)
-                        }
-                    )
-                }.getOrNull()
+                return parseFromJson(jsonStr)
             }
             return null
         }

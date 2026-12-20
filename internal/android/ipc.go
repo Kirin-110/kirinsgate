@@ -158,6 +158,7 @@ func (s *IPCServer) Start(ctx context.Context) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/stealth-profile", s.handleStealthProfile)
 	mux.HandleFunc("POST /api/hook-event", s.handleHookEvent)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/do", s.handleDo)
@@ -252,7 +253,7 @@ func (s *IPCServer) middleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 
-		if (r.Method == http.MethodGet && r.URL.Path == "/api/health") ||
+		if (r.Method == http.MethodGet && (r.URL.Path == "/api/health" || r.URL.Path == "/api/stealth-profile")) ||
 			(r.Method == http.MethodPost && r.URL.Path == "/api/hook-event") {
 			next.ServeHTTP(w, r)
 			return
@@ -288,6 +289,18 @@ func (s *IPCServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"version": s.Version,
 		"os":      "android",
 	})
+}
+
+// handleStealthProfile serves the current read-only StealthProfile JSON on 127.0.0.1
+// without requiring the admin token (Host header is strictly verified by middleware).
+// Never exposes tokens, config, or raw IP addresses. Returns `{}` when no profile is ready yet.
+func (s *IPCServer) handleStealthProfile(w http.ResponseWriter, _ *http.Request) {
+	prof := s.StealthProfile()
+	if prof == nil {
+		writeIPCJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeIPCJSON(w, http.StatusOK, prof)
 }
 
 func guardStatusString(s guard.Snapshot) string {

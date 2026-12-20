@@ -129,6 +129,38 @@ func TestIPCServerEndpointsAuthAndTelemetry(t *testing.T) {
 		t.Fatalf("unexpected /api/health: code=%d body=%+v", resp.StatusCode, health)
 	}
 
+	// 1b. GET /api/stealth-profile without token succeeds, checks Host, and returns active StealthProfile without secrets.
+	reqBadProfHost, _ := http.NewRequest(http.MethodGet, baseURL+"/api/stealth-profile", nil)
+	reqBadProfHost.Host = "evil.example:47835"
+	resp, err = client.Do(reqBadProfHost)
+	if err != nil {
+		t.Fatalf("GET /api/stealth-profile bad host: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad Host on /api/stealth-profile, got %d", resp.StatusCode)
+	}
+
+	resp, err = client.Get(baseURL + "/api/stealth-profile")
+	if err != nil {
+		t.Fatalf("GET /api/stealth-profile: %v", err)
+	}
+	rawProf, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/stealth-profile status=%d body=%s", resp.StatusCode, string(rawProf))
+	}
+	if strings.Contains(string(rawProf), "super-secret-telemetry-token") || strings.Contains(string(rawProf), "91.197.3.10") {
+		t.Fatalf("sensitive secret or IP leaked in /api/stealth-profile: %s", string(rawProf))
+	}
+	var profOut StealthProfile
+	if err := json.Unmarshal(rawProf, &profOut); err != nil {
+		t.Fatalf("unmarshal /api/stealth-profile: %v", err)
+	}
+	if profOut.Country != "LV" || profOut.Timezone != "Europe/Riga" || len(profOut.ProtectedPackages) != 1 || profOut.ProtectedPackages[0] != "com.anthropic.claude" {
+		t.Fatalf("unexpected /api/stealth-profile payload: %+v", profOut)
+	}
+
 	// 2. GET /api/state without token -> 401.
 	resp, err = client.Get(baseURL + "/api/state")
 	if err != nil {
