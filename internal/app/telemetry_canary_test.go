@@ -592,6 +592,7 @@ func TestObserveGuardDNSLeakTelemetry(t *testing.T) {
 func TestPlatformOSAndHWIDProviderHooks(t *testing.T) {
 	t.Cleanup(func() {
 		SetPlatformOS("")
+		SetDeviceName("")
 		SetHWIDProvider(nil)
 	})
 
@@ -602,6 +603,15 @@ func TestPlatformOSAndHWIDProviderHooks(t *testing.T) {
 	SetPlatformOS("")
 	if got := PlatformOS(); got == "" || got == "android" {
 		t.Fatalf("PlatformOS() after reset = %q, want runtime.GOOS", got)
+	}
+
+	SetDeviceName("TECNO LJ8")
+	if got := deviceName(); got != "TECNO LJ8" {
+		t.Fatalf("deviceName() = %q, want TECNO LJ8", got)
+	}
+	SetDeviceName("")
+	if got := deviceName(); got == "" || got == "TECNO LJ8" {
+		t.Fatalf("deviceName() after reset = %q, want os.Hostname", got)
 	}
 
 	SetHWIDProvider(func() string { return "android-serial:TEST1234" })

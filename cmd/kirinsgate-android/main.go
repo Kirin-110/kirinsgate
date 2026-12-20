@@ -41,6 +41,9 @@ func main() {
 	}
 
 	app.SetPlatformOS("android")
+	if model := detectAndroidModel(android.ExecRunner{}); model != "" {
+		app.SetDeviceName(model)
+	}
 	procs.SetTargetResolver(android.Targets)
 	app.SetHWIDProvider(func() string {
 		return android.RawDeviceID(android.ExecRunner{}, app.Dir())
@@ -144,7 +147,13 @@ func runDaemon() error {
 	app.Logf("IPC server listening on http://%s", ipcSrv.Addr())
 
 	// Sync per-UID iptables/ip6tables rules, stealth profile, stats, and state.json on every guard transition.
-	r.G.AddObserver(func(snap guard.Snapshot, _ []guard.Event) {
+	r.G.AddObserver(func(snap guard.Snapshot, evs []guard.Event) {
+		for _, e := range evs {
+			if e.Kind == guard.EvNetChanged || e.Kind == guard.EvOnline {
+				android.InvalidateAndroidDNSCache()
+				break
+			}
+		}
 		now := time.Now()
 		stats.Record(snap.Counters, now)
 
@@ -497,6 +506,20 @@ func cliPackages() error {
 		fmt.Printf("%-36s uid=%-6d installed=%t\n", pkg, uid, installed)
 	}
 	return nil
+}
+
+func detectAndroidModel(runner android.CmdRunner) string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out, err := runner.Run(ctx, "getprop", "ro.product.model")
+	if err != nil {
+		return ""
+	}
+	model := strings.TrimSpace(string(out))
+	if model == "" || strings.EqualFold(model, "localhost") || strings.EqualFold(model, "unknown") {
+		return ""
+	}
+	return model
 }
 
 func strVal(v any) string {

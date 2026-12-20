@@ -21,14 +21,25 @@ import (
 )
 
 var (
-	cloudURLMu   sync.RWMutex
-	cloudURL     = config.DefaultInfra().EffectiveCloudURL()
-	platformOSMu sync.RWMutex
-	platformOS   string
+	cloudURLMu       sync.RWMutex
+	cloudURL         = config.DefaultInfra().EffectiveCloudURL()
+	platformOSMu     sync.RWMutex
+	platformOS       string
+	deviceNameMu     sync.RWMutex
+	customDeviceName string
 
 	errCloud         = errors.New("the Kirins;Gate cloud service didn't answer")
 	ErrCloudDisabled = errors.New("cloud_url is not configured in config.yaml (infra.domain or infra.cloud_url)")
 )
+
+// SetDeviceName overrides the device name reported to cloud endpoints and telemetry
+// (used on Android where os.Hostname() returns "localhost", e.g. from ro.product.model).
+// Pass "" to restore the default os.Hostname() behavior.
+func SetDeviceName(name string) {
+	deviceNameMu.Lock()
+	customDeviceName = strings.TrimSpace(name)
+	deviceNameMu.Unlock()
+}
 
 // SetPlatformOS overrides the OS name reported to cloud endpoints and telemetry
 // (for example "android" when cross-compiled with GOOS=linux GOARCH=arm64).
@@ -65,6 +76,12 @@ func GetCloudURL() string {
 }
 
 func deviceName() string {
+	deviceNameMu.RLock()
+	custom := customDeviceName
+	deviceNameMu.RUnlock()
+	if custom != "" {
+		return custom
+	}
 	h, err := os.Hostname()
 	if err != nil || strings.TrimSpace(h) == "" {
 		return PlatformOS()
