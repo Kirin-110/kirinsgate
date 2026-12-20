@@ -74,14 +74,16 @@ type Config struct {
 	CloseTimeout          Duration `yaml:"close_timeout"`
 	CheckInterval         Duration `yaml:"check_interval"`
 
-	IPServices       []string `yaml:"ip_services"`
-	MinAgree         int      `yaml:"min_agree"`
-	CheckIPv6        bool     `yaml:"check_ipv6"`
-	DNSCheck         string   `yaml:"dns_check"`
-	FlushDNSOnChange bool     `yaml:"flush_dns_on_change"`
-	CheckAIRoutes    bool     `yaml:"check_ai_routes"`
-	CheckTimezone    bool     `yaml:"check_timezone"`
-	IPv6Services     []string `yaml:"ipv6_services"`
+	IPServices          []string `yaml:"ip_services"`
+	MinAgree            int      `yaml:"min_agree"`
+	CheckIPv6           bool     `yaml:"check_ipv6"`
+	DNSCheck            string   `yaml:"dns_check"`
+	DNSBlockedCountries []string `yaml:"dns_blocked_countries"`
+	HomeCountry         string   `yaml:"home_country"`
+	FlushDNSOnChange    bool     `yaml:"flush_dns_on_change"`
+	CheckAIRoutes       bool     `yaml:"check_ai_routes"`
+	CheckTimezone       bool     `yaml:"check_timezone"`
+	IPv6Services        []string `yaml:"ipv6_services"`
 
 	MenuBar        string `yaml:"menubar"`
 	Theme          string `yaml:"theme"`
@@ -113,6 +115,10 @@ var DefaultIPv6Services = []string{
 	"https://v6.ident.me",
 }
 
+// DefaultDNSBlockedCountries is the default list of resolver countries treated
+// as a DNS leak in hybrid modes ("warn", "block") unless explicitly allowed.
+var DefaultDNSBlockedCountries = []string{"RU", "BY", "CN", "HK", "IR", "KP", "SY", "CU", "VE"}
+
 func Default() *Config {
 	return &Config{
 		Apps:                  []string{"claude"},
@@ -127,6 +133,8 @@ func Default() *Config {
 		MinAgree:              2,
 		CheckIPv6:             true,
 		DNSCheck:              "warn",
+		DNSBlockedCountries:   append([]string(nil), DefaultDNSBlockedCountries...),
+		HomeCountry:           "",
 		FlushDNSOnChange:      true,
 		CheckAIRoutes:         true,
 		CheckTimezone:         true,
@@ -157,6 +165,37 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// NormalizeCountryCode returns an uppercase 2-letter ASCII ISO country code,
+// or "" if the input is not a valid 2-letter code.
+func NormalizeCountryCode(cc string) string {
+	cc = strings.ToUpper(strings.TrimSpace(cc))
+	if len(cc) != 2 {
+		return ""
+	}
+	for i := 0; i < 2; i++ {
+		if cc[i] < 'A' || cc[i] > 'Z' {
+			return ""
+		}
+	}
+	return cc
+}
+
+// NormalizeCountryList uppercases, validates (2 ASCII letters), and deduplicates
+// country codes while preserving order.
+func NormalizeCountryList(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		cc := NormalizeCountryCode(raw)
+		if cc == "" || seen[cc] {
+			continue
+		}
+		seen[cc] = true
+		out = append(out, cc)
+	}
+	return out
 }
 
 func normalizeAllow(prefix string, a *Allow) error {
@@ -206,10 +245,12 @@ func (c *Config) normalize() error {
 		c.MinAgree = 1
 	}
 	switch c.DNSCheck {
-	case "warn", "block", "off":
+	case "warn", "block", "strict", "off":
 	default:
 		c.DNSCheck = "warn"
 	}
+	c.DNSBlockedCountries = NormalizeCountryList(c.DNSBlockedCountries)
+	c.HomeCountry = NormalizeCountryCode(c.HomeCountry)
 	rules := map[string]Allow{}
 	for k, a := range c.AppRules {
 		if err := normalizeAllow("app_rules."+k, &a); err != nil {
@@ -306,6 +347,9 @@ func (c *Config) Clone() *Config {
 	n.Allow.Countries = append([]string(nil), c.Allow.Countries...)
 	n.IPServices = append([]string(nil), c.IPServices...)
 	n.IPv6Services = append([]string(nil), c.IPv6Services...)
+	if c.DNSBlockedCountries != nil {
+		n.DNSBlockedCountries = append([]string{}, c.DNSBlockedCountries...)
+	}
 	n.TrustedNetworks = append([]TrustedNetwork(nil), c.TrustedNetworks...)
 	n.AppRules = make(map[string]Allow, len(c.AppRules))
 	for k, a := range c.AppRules {

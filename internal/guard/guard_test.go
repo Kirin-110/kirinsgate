@@ -594,3 +594,144 @@ func TestAdoptHeldResumesOnAllowedIP(t *testing.T) {
 		t.Fatal("adopted process was not resumed after allowed IP returned")
 	}
 }
+
+func TestHybridDNSLeakModesAndDeduplication(t *testing.T) {
+	h := newHarness(t)
+	h.g.cfg.Allow.Countries = []string{"LV"}
+	h.g.cfg.HomeCountry = "KZ"
+	h.step(0)
+
+	// 1. Hybrid warn mode: Cloudflare Anycast DNS in LT/PL on LV VPN is NOT a leak.
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.188.75", DNSCountry: "LT"})
+	h.want(OK)
+	if h.g.Snapshot(h.now).DNSLeak || h.had(EvDNSLeak) {
+		t.Fatal("hybrid warn mode must not flag Anycast LT DNS on LV VPN as leak")
+	}
+
+	// 2. Hybrid warn mode: DNS in HomeCountry (KZ, not in DefaultDNSBlockedCountries) IS a leak.
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "198.51.100.53", DNSCountry: "KZ"})
+	h.want(OK)
+	if !h.g.Snapshot(h.now).DNSLeak || !h.had(EvDNSLeak) {
+		t.Fatal("hybrid warn mode must flag HomeCountry DNS as leak")
+	}
+
+	// 3. Explicit allow.Countries overrides DNSBlockedCountries and HomeCountry.
+	c := h.g.cfg.Clone()
+	c.Allow.Countries = []string{"LV", "KZ"}
+	h.g.SetConfig(h.now, c)
+	if h.g.Snapshot(h.now).DNSLeak {
+		t.Fatal("explicitly allowed DNS country must not be flagged as leak")
+	}
+
+	// 4. Hybrid block mode freezes on blocked country (RU), but NOT on Anycast PL.
+	c = h.g.cfg.Clone()
+	c.Allow.Countries = []string{"LV"}
+	c.DNSCheck = "block"
+	h.g.SetConfig(h.now, c)
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.10.1", DNSCountry: "PL"})
+	h.want(OK)
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "95.24.0.53", DNSCountry: "RU"})
+	h.want(Suspect)
+	if h.g.Snapshot(h.now).Reason != DNSLeak {
+		t.Fatalf("expected DNSLeak reason in block mode, got %v", h.g.Snapshot(h.now).Reason)
+	}
+
+	// 5. Off mode never flags DNS leak.
+	c = h.g.cfg.Clone()
+	c.DNSCheck = "off"
+	h.g.SetConfig(h.now, c)
+	h.want(OK)
+	if h.g.Snapshot(h.now).DNSLeak {
+		t.Fatal("off mode must not flag DNSLeak")
+	}
+
+	// 6. Strict mode flags LT != LV and deduplicates Anycast LT <-> PL <-> LT on the same exit IP!
+	c = h.g.cfg.Clone()
+	c.DNSCheck = "strict"
+	h.g.SetConfig(h.now, c)
+	h.events = nil
+
+	countDNSLeaks := func() int {
+		n := 0
+		for _, e := range h.events {
+			if e.Kind == EvDNSLeak {
+				n++
+			}
+		}
+		return n
+	}
+
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.188.75", DNSCountry: "LT"})
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.190.10", DNSCountry: "PL"})
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.188.75", DNSCountry: "LT"})
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.190.10", DNSCountry: "PL"})
+	if n := countDNSLeaks(); n != 1 {
+		t.Fatalf("expected 1 EvDNSLeak during LT<->PL anycast bounce, got %d", n)
+	}
+
+	// Once DNS genuinely clears (LV) and leaks again later, EvDNSLeak fires again.
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "91.197.3.53", DNSCountry: "LV"})
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.188.75", DNSCountry: "LT"})
+	if n := countDNSLeaks(); n != 2 {
+		t.Fatalf("expected EvDNSLeak to fire again after leak cleared, got %d", n)
+	}
+
+	// Switching to a different exit IP also re-enables warning for the new IP.
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.99", Country: "LV", Votes: 2, DNS: "172.69.190.10", DNSCountry: "PL"})
+	if n := countDNSLeaks(); n != 3 {
+		t.Fatalf("expected EvDNSLeak for new exit IP, got %d", n)
+	}
+}
+
+func TestAutoDetectHomeCountry(t *testing.T) {
+	var logs []string
+	h := newHarness(t)
+	h.g.cfg.Allow.Countries = []string{"DE"}
+	h.g.d.Logf = func(format string, args ...any) {
+		logs = append(logs, format)
+	}
+	h.step(0)
+
+	// 1. Switching VPN DE -> LV over system proxy must NOT set HomeCountry to LV!
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "91.197.3.53", DNSCountry: "LV", HasProxy: true})
+	if h.g.Snapshot(h.now).Config.HomeCountry != "" {
+		t.Fatalf("VPN switch with proxy must not auto-detect HomeCountry, got %q", h.g.Snapshot(h.now).Config.HomeCountry)
+	}
+
+	// 2. Switching TUN VPN DE -> LV with Anycast LT DNS (no proxy) must NOT set HomeCountry to LV!
+	h.step(2 * time.Second)
+	h.probeFull(ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2, DNS: "172.69.188.75", DNSCountry: "LT", HasProxy: false})
+	if h.g.Snapshot(h.now).Config.HomeCountry != "" {
+		t.Fatalf("TUN VPN switch with Anycast DNS must not auto-detect HomeCountry, got %q", h.g.Snapshot(h.now).Config.HomeCountry)
+	}
+
+	// 3. Direct ISP connection in KZ (IP=KZ, DNS=KZ, HasProxy=false) auto-detects HomeCountry=KZ!
+	h.step(2 * time.Second)
+	h.probeFull(ProbeResult{IP: "198.51.100.10", Country: "KZ", Votes: 2, DNS: "198.51.100.53", DNSCountry: "KZ", HasProxy: false})
+	if got := h.g.Snapshot(h.now).Config.HomeCountry; got != "KZ" {
+		t.Fatalf("expected auto-detected HomeCountry=KZ, got %q", got)
+	}
+	if h.saved == nil || h.saved.HomeCountry != "KZ" {
+		t.Fatalf("auto-detected HomeCountry was not saved: %+v", h.saved)
+	}
+	if len(logs) == 0 {
+		t.Fatal("expected log message on HomeCountry auto-detection")
+	}
+
+	// 4. Subsequent direct probe from another country does NOT overwrite existing HomeCountry.
+	h.step(2 * time.Second)
+	h.probeFull(ProbeResult{IP: "95.24.1.1", Country: "RU", Votes: 2, DNS: "95.24.0.53", DNSCountry: "RU", HasProxy: false})
+	if got := h.g.Snapshot(h.now).Config.HomeCountry; got != "KZ" {
+		t.Fatalf("existing HomeCountry must not be overwritten, got %q", got)
+	}
+}

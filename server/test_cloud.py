@@ -95,6 +95,7 @@ class CloudServerTest(unittest.TestCase):
             "countries": ["nl", "INVALID", "de"],
             "ips": ["1.2.3.4"],
             "close_apps": False,
+            "dns_check": "strict",
         }, hdrs)
         self.assertEqual(code, 200)
         code, prof = self.req("GET", "/api/profile", headers=hdrs)
@@ -102,6 +103,8 @@ class CloudServerTest(unittest.TestCase):
         self.assertEqual(prof["countries"], ["NL", "DE"])
         self.assertNotIn("ips", prof)
         self.assertFalse(prof["close_apps"])
+        self.assertEqual(prof["dns_check"], "strict")
+        self.assertEqual(kg.sanitize_profile({"dns_check": "invalid"})["dns_check"], "warn")
 
         # Enqueue remote command via panel token & receive it in heartbeat
         tok = kg.issue_panel_token(4242)

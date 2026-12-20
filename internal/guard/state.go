@@ -132,6 +132,6 @@ func (s Snapshot) key() string {
 	for _, gr := range s.Groups {
 		fmt.Fprintf(&b, "%d%d%d%v;", gr.Status, gr.Reason, int(gr.GraceLeft.Seconds()), gr.Running)
 	}
-	fmt.Fprintf(&b, "|%v|%v|%v|%v|%v|%s|%s|%t|%v", s.Config.Allow, s.Config.Apps, len(s.Config.CustomApps), s.Config.AppRules, s.Config.TrustedNetworks, s.Config.MenuBar, s.Config.ActiveProfile, s.Config.CloseApps, s.Config.Favorites)
+	fmt.Fprintf(&b, "|%v|%v|%v|%v|%v|%s|%s|%t|%v|%t|%s|%s|%v", s.Config.Allow, s.Config.Apps, len(s.Config.CustomApps), s.Config.AppRules, s.Config.TrustedNetworks, s.Config.MenuBar, s.Config.ActiveProfile, s.Config.CloseApps, s.Config.Favorites, s.DNSLeak, s.Config.DNSCheck, s.Config.HomeCountry, s.Config.DNSBlockedCountries)
 	return b.String()
 }

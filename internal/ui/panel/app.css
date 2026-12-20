@@ -261,3 +261,18 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 
 .lk-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .lk-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .lk-table tr:last-child td { border-bottom: 0; }
+
+/* DNS calibration */
+.dns-calib { align-items: flex-start; }
+.calib-steps { margin: 6px 0 6px 18px; padding: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.dns-cur { font-size: 12.5px; margin-top: 4px; }
+.calib-res { margin-top: 10px; padding: 10px 13px; border-radius: 10px; font-size: 13px; line-height: 1.45; }
+.calib-res.ok { background: var(--ok-bg); color: var(--ok); }
+.calib-res.warn { background: var(--warn-bg); color: var(--warn); }
+.calib-res.bad { background: var(--bad-bg); color: var(--bad); }
+.calib-v6 { margin-top: 4px; color: var(--warn); }
+.spin {
+  display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.4);
+  border-top-color: #fff; border-radius: 50%; animation: kgspin .7s linear infinite; vertical-align: -1px; margin-right: 4px;
+}
+@keyframes kgspin { to { transform: rotate(360deg); } }

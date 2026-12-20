@@ -120,3 +120,75 @@ func TestAddIPv6AsNetwork(t *testing.T) {
 		t.Fatal("address inside an allowed subnet added again")
 	}
 }
+
+func TestHybridDNSConfigDefaultsRenderAndClone(t *testing.T) {
+	// Old config.yaml without dns_blocked_countries or home_country gets default blocked list.
+	oldYAML := "apps:\n  - claude\ndns_check: strict\n"
+	c, err := Parse([]byte(oldYAML))
+	if err != nil {
+		t.Fatalf("parse old yaml: %v", err)
+	}
+	if c.DNSCheck != "strict" {
+		t.Fatalf("dns_check = %q, want strict", c.DNSCheck)
+	}
+	if len(c.DNSBlockedCountries) != len(DefaultDNSBlockedCountries) || c.DNSBlockedCountries[0] != "RU" {
+		t.Fatalf("expected DefaultDNSBlockedCountries on missing key, got %v", c.DNSBlockedCountries)
+	}
+	if c.HomeCountry != "" {
+		t.Fatalf("expected empty default home_country, got %q", c.HomeCountry)
+	}
+
+	// Explicit empty list must stay empty (not refilled with defaults).
+	emptyYAML := "dns_blocked_countries: []\nhome_country: \"  kz \"\n"
+	cEmpty, err := Parse([]byte(emptyYAML))
+	if err != nil {
+		t.Fatalf("parse empty list: %v", err)
+	}
+	if len(cEmpty.DNSBlockedCountries) != 0 {
+		t.Fatalf("explicit empty dns_blocked_countries should remain empty, got %v", cEmpty.DNSBlockedCountries)
+	}
+	if cEmpty.HomeCountry != "KZ" {
+		t.Fatalf("home_country = %q, want KZ", cEmpty.HomeCountry)
+	}
+
+	// Normalization deduplicates, uppercases, and drops invalid entries.
+	normYAML := "dns_blocked_countries: [ru, RU, \" by \", invalid, 12, cn]\nhome_country: invalid\ndns_check: bogus\n"
+	cNorm, err := Parse([]byte(normYAML))
+	if err != nil {
+		t.Fatalf("parse norm: %v", err)
+	}
+	if len(cNorm.DNSBlockedCountries) != 3 || cNorm.DNSBlockedCountries[0] != "RU" || cNorm.DNSBlockedCountries[1] != "BY" || cNorm.DNSBlockedCountries[2] != "CN" {
+		t.Fatalf("unexpected normalized dns_blocked_countries: %v", cNorm.DNSBlockedCountries)
+	}
+	if cNorm.HomeCountry != "" {
+		t.Fatalf("invalid home_country must reset to empty, got %q", cNorm.HomeCountry)
+	}
+	if cNorm.DNSCheck != "warn" {
+		t.Fatalf("invalid dns_check must fallback to warn, got %q", cNorm.DNSCheck)
+	}
+
+	// Clone deep-copies DNSBlockedCountries.
+	cloned := cNorm.Clone()
+	cloned.DNSBlockedCountries[0] = "XX"
+	if cNorm.DNSBlockedCountries[0] != "RU" {
+		t.Fatal("Clone shared DNSBlockedCountries slice")
+	}
+
+	// Round-trip Render/Parse in RU and EN.
+	for _, lang := range []string{"ru", "en"} {
+		CommentLang = lang
+		cNorm.DNSCheck = "strict"
+		cNorm.HomeCountry = "RU"
+		rendered := Render(cNorm)
+		got, err := Parse([]byte(rendered))
+		if err != nil {
+			t.Fatalf("%s round-trip parse: %v", lang, err)
+		}
+		if got.DNSCheck != "strict" || got.HomeCountry != "RU" || len(got.DNSBlockedCountries) != 3 {
+			t.Fatalf("%s round-trip lost DNS fields: %+v", lang, got)
+		}
+		if Render(got) != rendered {
+			t.Fatalf("%s round-trip render mismatch", lang)
+		}
+	}
+}

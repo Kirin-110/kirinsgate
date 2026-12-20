@@ -11,7 +11,7 @@ import (
 var CommentLang = "ru"
 
 type tpl struct {
-	rules, profiles, trusted, dns, infra string
+	rules, profiles, trusted, dns, dnsBlocked, homeCountry, infra string
 	header, apps, appsList, custom, allow, ips, countries, ping,
 	freeze, sleep, offline, closeApps, grace, closeT, interval, services, agree, ipv6, services6,
 	flushDNS, aiRoutes, tz, menubar, theme, update, autoUpdate, lang, notify, remote, repWatch, telemetry, canary string
@@ -22,7 +22,9 @@ var templates = map[string]tpl{
 		rules:    "# Свои правила для отдельных приложений вместо общих allow.",
 		profiles: "# Именованные профили правил (переключаются в один клик в панели и боте).",
 		trusted:  "# Доверенные сети: здесь приложения работают без проверки IP (по MAC роутера).",
-		dns:      "# Утечка DNS: warn - предупредить, block - заморозить, off - не проверять.",
+		dns:         "# Утечка DNS: warn - гибрид (предупредить), block - гибрид (заморозить), strict - строгий (страна DNS = стране VPN), off - не проверять.",
+		dnsBlocked:  "# Страны DNS, которые считаются утечкой в гибридных режимах (warn/block), если не разрешены в allow.countries.",
+		homeCountry: "# Домашняя страна (код ISO 3166-1 alpha-2) для гибридной защиты DNS; определяется автоматически или калибровкой.",
 		infra: "# Собственная интернет-инфраструктура (self-hosting).\n" +
 			"# Достаточно указать domain (желательно не в зоне .ru) и при желании свои имена поддоменов.\n" +
 			"# Любой явный URL (cloud_url, update_url, dns_check_host, geo_services, stun_servers) имеет приоритет.",
@@ -64,7 +66,9 @@ var templates = map[string]tpl{
 		rules:    "# Per-app rules overriding the shared allow list.",
 		profiles: "# Named rule profiles (one-click switching in panel and Telegram remote).",
 		trusted:  "# Trusted local networks (matched by router MAC): apps run without IP checks.",
-		dns:      "# DNS leak handling: warn, block, or off.",
+		dns:         "# DNS leak handling: warn (hybrid warn), block (hybrid freeze), strict (DNS country must match VPN exit), or off.",
+		dnsBlocked:  "# DNS resolver countries treated as a leak in hybrid modes (warn/block) unless allowed in allow.countries.",
+		homeCountry: "# Home country (2-letter ISO code) for hybrid DNS leak detection; auto-detected or calibrated without VPN.",
 		infra: "# Self-hosted infrastructure settings.\n" +
 			"# Set infra.domain (preferably non-.ru for split-tunneling) and customize subdomain names as desired.\n" +
 			"# Any explicit field (cloud_url, update_url, dns_check_host, geo_services, stun_servers) overrides derived URLs.",
@@ -202,6 +206,8 @@ func Render(c *Config) string {
 	fmt.Fprintf(&b, "%s\nmin_agree: %d\n\n", t.agree, c.MinAgree)
 	fmt.Fprintf(&b, "%s\ncheck_ipv6: %t\n\n", t.ipv6, c.CheckIPv6)
 	fmt.Fprintf(&b, "%s\ndns_check: %s\n\n", t.dns, c.DNSCheck)
+	fmt.Fprintf(&b, "%s\ndns_blocked_countries:%s\n\n", t.dnsBlocked, list(c.DNSBlockedCountries))
+	fmt.Fprintf(&b, "%s\nhome_country: %s\n\n", t.homeCountry, strconv.Quote(c.HomeCountry))
 	fmt.Fprintf(&b, "%s\nflush_dns_on_change: %t\n\n", t.flushDNS, c.FlushDNSOnChange)
 	fmt.Fprintf(&b, "%s\ncheck_ai_routes: %t\n\n", t.aiRoutes, c.CheckAIRoutes)
 	fmt.Fprintf(&b, "%s\ncheck_timezone: %t\n\n", t.tz, c.CheckTimezone)

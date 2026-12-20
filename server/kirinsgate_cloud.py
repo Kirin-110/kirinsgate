@@ -1004,7 +1004,7 @@ def sanitize_profile(d: dict) -> dict:
         "rule_profiles": rp_clean,
         "close_apps": bool(d.get("close_apps", True)),
         "check_ipv6": bool(d.get("check_ipv6", True)),
-        "dns_check": d.get("dns_check") if d.get("dns_check") in ("warn", "block", "off") else "warn",
+        "dns_check": d.get("dns_check") if d.get("dns_check") in ("warn", "block", "strict", "off") else "warn",
         "check_timezone": bool(d.get("check_timezone", True)),
         "flush_dns_on_change": bool(d.get("flush_dns_on_change", True)),
         "device": str(d.get("device", ""))[:64],

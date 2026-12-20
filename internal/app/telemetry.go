@@ -511,6 +511,11 @@ func RecordWatchdogCrash(errText string, heldCount int) {
 	}
 }
 
+// ClearWatchdogCrash removes any pending watchdog crash marker without consuming it.
+func ClearWatchdogCrash() {
+	_ = os.Remove(WatchdogCrashPath())
+}
+
 // ConsumeWatchdogCrash reads and removes any pending watchdog crash marker.
 func ConsumeWatchdogCrash() (errText string, heldCount int, ok bool) {
 	p := WatchdogCrashPath()
@@ -529,6 +534,7 @@ func ConsumeWatchdogCrash() (errText string, heldCount int, ok bool) {
 // EnqueueWatchdogTelemetry queues a watchdog_restart event directly to disk
 // (used when the supervisor stops after repeated crashes and cannot restart a child).
 func EnqueueWatchdogTelemetry(cfg *config.Config, version, errText string, heldCount int) {
+	ClearWatchdogCrash()
 	if cfg == nil || !cfg.Telemetry || cfg.Infra.EffectiveCloudURL() == "" {
 		return
 	}

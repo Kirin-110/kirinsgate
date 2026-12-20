@@ -74,6 +74,7 @@ type ProbeResult struct {
 	IP6, Country6   string            // public IPv6, empty if there is none
 	DNS, DNSCountry string            // public address of the DNS resolver in use
 	NetID           string            // identifies the local network (the router's MAC)
+	HasProxy        bool              // true when an OS/env system proxy was active during the probe
 	Err             error
 }
 
@@ -84,6 +85,7 @@ type Deps struct {
 	Procs       procs.Controller
 	SaveConfig  func(*config.Config) error
 	OnProcError func(op, app string, err error) // op is "freeze" or "resume"
+	Logf        func(format string, args ...any)
 	Self        int
 }
 
@@ -202,6 +204,9 @@ func (g *Guard) SetCanaryPID(pid int) {
 // setConfig applies a config and regroups the apps, keeping each group's state.
 // It returns apps it un-froze because their rule went away and their new group is fine.
 func (g *Guard) setConfig(c *config.Config) []procs.Proc {
+	if g.cfg != nil && (g.cfg.DNSCheck != c.DNSCheck || g.cfg.HomeCountry != c.HomeCountry || !slices.Equal(g.cfg.DNSBlockedCountries, c.DNSBlockedCountries)) {
+		g.dnsWarned = ""
+	}
 	g.cfg = c.Clone()
 	all := procs.Targets(g.cfg)
 	byKey := map[string][]procs.Target{}
@@ -269,9 +274,30 @@ func (g *Guard) trusted() bool {
 	return ok
 }
 
-// dnsLeak: the resolver is in another country than the VPN exit, and that country isn't allowed either.
+// dnsLeak reports whether the active DNS resolver indicates a leak under the
+// configured dns_check mode:
+//   - "off": never a leak
+//   - "strict": resolver country differs from VPN exit country (unless allowed)
+//   - "warn" / "block" (hybrid): resolver is in dns_blocked_countries or home_country (unless allowed)
 func (g *Guard) dnsLeak(a config.Allow) bool {
-	return g.dnsCC != "" && g.country != "" && g.dnsCC != g.country && !slices.Contains(a.Countries, g.dnsCC)
+	if g.dnsCC == "" || g.cfg.DNSCheck == "off" || g.trusted() {
+		return false
+	}
+	dnsCC := config.NormalizeCountryCode(g.dnsCC)
+	if dnsCC == "" {
+		return false
+	}
+	if slices.Contains(a.Countries, dnsCC) {
+		return false
+	}
+	if g.cfg.DNSCheck == "strict" {
+		exitCC := config.NormalizeCountryCode(g.country)
+		return exitCC != "" && dnsCC != exitCC
+	}
+	if slices.Contains(g.cfg.DNSBlockedCountries, dnsCC) {
+		return true
+	}
+	return g.cfg.HomeCountry != "" && dnsCC == g.cfg.HomeCountry
 }
 
 func (g *Guard) emit(now time.Time, e Event) {
@@ -393,6 +419,7 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 		}
 		g.offline, g.ip, g.country, g.ip6, g.cc6, g.votes, g.others = true, "", "", "", "", 0, nil
 		g.dns, g.dnsCC = "", ""
+		g.dnsWarned = ""
 		g.nextCheck = now.Add(FastCheck)
 		if g.paused(now) {
 			return
@@ -429,11 +456,29 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 		g.emit(now, Event{Kind: EvAutoAllowed, IP: r.IP, Country: r.Country, Notify: true})
 	}
 
-	if g.cfg.DNSCheck == "warn" && !g.trusted() && g.dnsLeak(g.cfg.EffectiveAllow()) {
-		if k := g.netID + "|" + g.dnsCC; k != g.dnsWarned {
+	allow := g.cfg.EffectiveAllow()
+	if g.cfg.HomeCountry == "" && !g.trusted() && !allow.IsEmpty() && g.country != "" && !allow.Matches(g.ip, g.country) {
+		if cc := config.NormalizeCountryCode(g.country); cc != "" {
+			dnsCC := config.NormalizeCountryCode(g.dnsCC)
+			directSignal := !r.HasProxy && ((dnsCC != "" && dnsCC == cc) || slices.Contains(g.cfg.DNSBlockedCountries, cc))
+			if directSignal {
+				g.cfg.HomeCountry = cc
+				g.save()
+				if g.d.Logf != nil {
+					g.d.Logf("Авто-определена домашняя страна для защиты DNS: %s", cc)
+				}
+			}
+		}
+	}
+
+	leak := g.dnsLeak(allow)
+	if (g.cfg.DNSCheck == "warn" || g.cfg.DNSCheck == "strict") && !g.trusted() && leak && allow.Matches(g.ip, g.country) {
+		if k := g.netID + "|" + g.ip + "|" + g.country; k != g.dnsWarned {
 			g.dnsWarned = k
 			g.emit(now, Event{Kind: EvDNSLeak, IP: g.dns, Country: g.dnsCC, DNS: g.dns, DNSCountry: g.dnsCC, Notify: true})
 		}
+	} else if !leak && g.dnsCC != "" {
+		g.dnsWarned = ""
 	}
 	g.reevaluateAll(now)
 }

@@ -16,7 +16,16 @@ import (
 
 	"github.com/Kirin-110/kirinsgate/internal/config"
 	"github.com/Kirin-110/kirinsgate/internal/guard"
+	"github.com/Kirin-110/kirinsgate/internal/procs"
 )
+
+type noopProcs struct{}
+
+func (noopProcs) List() ([]procs.Proc, error) { return nil, nil }
+func (noopProcs) Freeze(procs.Proc) error     { return nil }
+func (noopProcs) Resume(procs.Proc) error     { return nil }
+func (noopProcs) Close(procs.Proc) error      { return nil }
+func (noopProcs) Kill(procs.Proc) error       { return nil }
 
 func TestHWIDStabilityAndSalting(t *testing.T) {
 	t.Setenv("KIRINSGATE_DIR", t.TempDir())
@@ -280,20 +289,20 @@ func TestCanaryEvaluatorFreezeMissAndResumeStuck(t *testing.T) {
 
 	ev.OnGuardState(t0, heldSnap, true)
 	// Tick within 600ms grace -> ignored (could have been in pipe buffer).
-	if f := ev.OnTick(t0.Add(400*time.Millisecond), 1); f != nil {
+	if f := ev.OnTick(t0.Add(400*time.Millisecond), t0.Add(400*time.Millisecond).UnixMilli(), 1); f != nil {
 		t.Fatalf("unexpected finding before 600ms: %+v", f)
 	}
 	// First tick after 600ms -> not yet >= 2 ticks.
-	if f := ev.OnTick(t0.Add(1000*time.Millisecond), 2); f != nil {
+	if f := ev.OnTick(t0.Add(1000*time.Millisecond), t0.Add(1000*time.Millisecond).UnixMilli(), 2); f != nil {
 		t.Fatalf("unexpected finding on 1st tick after 600ms: %+v", f)
 	}
 	// Second tick after 600ms -> critical canary_freeze_miss!
-	f := ev.OnTick(t0.Add(2000*time.Millisecond), 3)
+	f := ev.OnTick(t0.Add(2000*time.Millisecond), t0.Add(2000*time.Millisecond).UnixMilli(), 3)
 	if f == nil || f.Event != "canary_freeze_miss" || f.Severity != "critical" {
 		t.Fatalf("expected critical canary_freeze_miss, got %+v", f)
 	}
 	// Third tick in same hold -> already reported.
-	if f2 := ev.OnTick(t0.Add(3000*time.Millisecond), 4); f2 != nil {
+	if f2 := ev.OnTick(t0.Add(3000*time.Millisecond), t0.Add(3000*time.Millisecond).UnixMilli(), 4); f2 != nil {
 		t.Fatalf("duplicate freeze_miss reported: %+v", f2)
 	}
 
@@ -311,11 +320,72 @@ func TestCanaryEvaluatorFreezeMissAndResumeStuck(t *testing.T) {
 	// Normal resume cycle: tick arrives within 1s -> no resume_stuck.
 	ev.OnGuardState(tResume.Add(6*time.Second), heldSnap, false)
 	ev.OnGuardState(tResume.Add(8*time.Second), okSnap, false)
-	if f := ev.OnTick(tResume.Add(9*time.Second), 5); f != nil {
+	if f := ev.OnTick(tResume.Add(9*time.Second), tResume.Add(9*time.Second).UnixMilli(), 5); f != nil {
 		t.Fatalf("unexpected finding on normal resume tick: %+v", f)
 	}
 	if f := ev.CheckWatchdog(tResume.Add(15 * time.Second)); f != nil {
 		t.Fatalf("expected no resume_stuck after tick arrived: %+v", f)
+	}
+}
+
+func TestCanaryNoFalseFreezeMissOnUnfreezeRaceAndBufferedTicks(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+
+	// 1. Ticks generated BEFORE holdStartedAt + canaryFreezeGrace that arrive late from pipe buffer must be ignored.
+	var ev canaryEvaluator
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	heldSnap := guard.Snapshot{
+		Status: guard.Suspect,
+		Groups: []guard.GroupState{{Key: "", Status: guard.Suspect}},
+	}
+	ev.OnGuardState(t0, heldSnap, true)
+	for seq := uint64(1); seq <= 3; seq++ {
+		bufferedTS := t0.Add(time.Duration(seq*150) * time.Millisecond).UnixMilli() // <= 450ms < 600ms grace
+		if f := ev.OnTick(t0.Add(2*time.Second), bufferedTS, seq); f != nil {
+			t.Fatalf("buffered pre-grace tick %d triggered false freeze_miss: %+v", seq, f)
+		}
+	}
+
+	// 2. Unfreeze race: guard.toOK() resumed canary and transitioned to OK before OnGuardChange ran.
+	cfg := config.Default()
+	cfg.Allow.IPs = []string{"64.137.54.87"}
+	cfg.Telemetry = true
+	cfg.Infra.CloudURL = "http://127.0.0.1:1"
+	g := guard.New(cfg, guard.Deps{
+		Fingerprint: func() string { return "fp1" },
+		StartProbe:  func(*config.Config) {},
+		Procs:       noopProcs{},
+	})
+	now := time.Now()
+	g.Step(now)
+	g.HandleProbe(now, guard.ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2})
+	if g.Snapshot(now).Status != guard.OK {
+		t.Fatalf("expected guard OK, got %v", g.Snapshot(now).Status)
+	}
+
+	tl := NewTelemetry("0.2.0")
+	tl.Configure(cfg)
+	cm := NewCanaryManager(context.Background(), g, nil, tl)
+	// Simulate stale evaluator state where inHold is still true from before toOK() (OnGuardChange hasn't arrived yet).
+	cm.mu.Lock()
+	cm.enabled = true
+	cm.eval.inHold = true
+	cm.eval.holdStartedAt = now.Add(-5 * time.Second)
+	cm.mu.Unlock()
+
+	// Canary wakes up from resumeCanary() and emits 2 ticks immediately.
+	cm.handleMsg(CanaryMsg{Type: "tick", TS: time.Now().UnixMilli(), Seq: 10})
+	cm.handleMsg(CanaryMsg{Type: "tick", TS: time.Now().UnixMilli(), Seq: 11})
+
+	cm.mu.Lock()
+	stillInHold := cm.eval.inHold
+	ticks := cm.eval.ticksDuringHold
+	cm.mu.Unlock()
+	if stillInHold || ticks != 0 {
+		t.Fatalf("expected handleMsg to clear stale hold state when guard is OK: inHold=%v ticks=%d", stillInHold, ticks)
+	}
+	if tl.QueueLen() != 0 {
+		t.Fatalf("false canary_freeze_miss recorded during unfreeze race: queue=%d", tl.QueueLen())
 	}
 }
 

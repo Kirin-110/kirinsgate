@@ -274,11 +274,14 @@ func (e *canaryEvaluator) OnGuardState(now time.Time, snap guard.Snapshot, netEv
 	}
 }
 
-func (e *canaryEvaluator) OnTick(now time.Time, _ uint64) *CanaryFinding {
+func (e *canaryEvaluator) OnTick(now time.Time, msgTS int64, _ uint64) *CanaryFinding {
 	if e.waitingResume {
 		e.waitingResume = false
 	}
 	if e.inHold && now.Sub(e.holdStartedAt) >= canaryFreezeGrace {
+		if msgTS > 0 && time.UnixMilli(msgTS).Before(e.holdStartedAt.Add(canaryFreezeGrace)) {
+			return nil
+		}
 		e.ticksDuringHold++
 		if e.ticksDuringHold >= 2 && !e.freezeMissReported {
 			e.freezeMissReported = true
@@ -648,8 +651,19 @@ func (m *CanaryManager) handleMsg(msg CanaryMsg) {
 	now := time.Now()
 	switch msg.Type {
 	case "tick":
+		stillHeld := true
+		if m.g != nil {
+			snap := m.g.Snapshot(now)
+			stillHeld = !snap.Paused() && sharedGroupHeld(snap)
+		}
 		m.mu.Lock()
-		finding := m.eval.OnTick(now, msg.Seq)
+		if !stillHeld && m.eval.inHold {
+			m.eval.inHold = false
+			m.eval.ticksDuringHold = 0
+			m.eval.freezeMissReported = false
+			m.eval.waitingResume = false
+		}
+		finding := m.eval.OnTick(now, msg.TS, msg.Seq)
 		m.mu.Unlock()
 		if finding != nil {
 			m.handleFinding(finding)

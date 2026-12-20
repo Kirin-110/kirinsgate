@@ -184,3 +184,146 @@ func TestExtGuard(t *testing.T) {
 		t.Fatalf("rebinding host: %d", c)
 	}
 }
+
+func TestServerDNSSettingsAndCalibration(t *testing.T) {
+	s, info, g := startServer(t)
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	if _, err := c.Get(info.URL + "?t=" + info.Token); err != nil {
+		t.Fatal(err)
+	}
+	postJSON := func(path, body string) (int, map[string]any) {
+		req, _ := http.NewRequest("POST", info.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", strings.TrimSuffix(info.URL, "/"))
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. /api/state exposes DNS hybrid fields.
+	r, err := c.Get(info.URL + "api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&st)
+	r.Body.Close()
+	settingsMap := st["settings"].(map[string]any)
+	if settingsMap["dns_check"] != "warn" {
+		t.Fatalf("dns_check = %v, want warn", settingsMap["dns_check"])
+	}
+	if _, ok := settingsMap["default_dns_blocked_countries"]; !ok {
+		t.Fatal("missing default_dns_blocked_countries in /api/state")
+	}
+
+	// 2. set_dns_check supports strict and rejects invalid values.
+	if code, _ := postJSON("api/do", `{"op":"set_dns_check","value":"strict"}`); code != 200 {
+		t.Fatalf("set_dns_check strict: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.DNSCheck; got != "strict" {
+		t.Fatalf("dns_check = %q, want strict", got)
+	}
+	if code, _ := postJSON("api/do", `{"op":"set_dns_check","value":"bogus"}`); code != 400 {
+		t.Fatalf("expected 400 for bogus dns_check, got %d", code)
+	}
+
+	// 3. set_dns_blocked_countries + reset_dns_blocked_countries.
+	if code, _ := postJSON("api/do", `{"op":"set_dns_blocked_countries","value":"ru, by, ru, cn"}`); code != 200 {
+		t.Fatalf("set_dns_blocked_countries string: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.DNSBlockedCountries; len(got) != 3 || got[0] != "RU" || got[1] != "BY" || got[2] != "CN" {
+		t.Fatalf("unexpected dns_blocked_countries: %v", got)
+	}
+	if code, _ := postJSON("api/do", `{"op":"set_dns_blocked_countries","countries":["kz","tr"]}`); code != 200 {
+		t.Fatalf("set_dns_blocked_countries array: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.DNSBlockedCountries; len(got) != 2 || got[0] != "KZ" || got[1] != "TR" {
+		t.Fatalf("unexpected dns_blocked_countries array: %v", got)
+	}
+	if code, _ := postJSON("api/do", `{"op":"set_dns_blocked_countries","value":"INVALID"}`); code != 400 {
+		t.Fatalf("expected 400 for invalid country code, got %d", code)
+	}
+	if code, _ := postJSON("api/do", `{"op":"reset_dns_blocked_countries"}`); code != 200 {
+		t.Fatalf("reset_dns_blocked_countries: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.DNSBlockedCountries; len(got) != len(config.DefaultDNSBlockedCountries) {
+		t.Fatalf("reset failed: %v", got)
+	}
+
+	// 4. set_home_country.
+	if code, _ := postJSON("api/do", `{"op":"set_home_country","value":"rs"}`); code != 200 {
+		t.Fatalf("set_home_country: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.HomeCountry; got != "RS" {
+		t.Fatalf("home_country = %q, want RS", got)
+	}
+	if code, _ := postJSON("api/do", `{"op":"set_home_country","value":""}`); code != 200 {
+		t.Fatalf("clear home_country: %d", code)
+	}
+	if got := g.Snapshot(time.Now()).Config.HomeCountry; got != "" {
+		t.Fatalf("home_country not cleared: %q", got)
+	}
+
+	// 5. calibrate_dns refuses when VPN is still ON (matching EffectiveAllow) and preserves home_country!
+	s.CalibrateProbe = func(context.Context, *config.Config) CalibrateProbeResult {
+		return CalibrateProbeResult{IP: "64.137.54.87", Country: "NL", DNS: "1.1.1.1", DNSCountry: "NL"}
+	}
+	code, res := postJSON("api/calibrate-dns", `{}`)
+	if code != 200 || res["ok"] != false || res["vpn_still_on"] != true || res["detected_country"] != "NL" {
+		t.Fatalf("expected vpn_still_on rejection, got %d %+v", code, res)
+	}
+	if got := g.Snapshot(time.Now()).Config.HomeCountry; got != "" {
+		t.Fatalf("vpn_still_on must not modify home_country, got %q", got)
+	}
+
+	// 6. calibrate_dns handles offline / no_internet cleanly.
+	s.CalibrateProbe = func(context.Context, *config.Config) CalibrateProbeResult {
+		return CalibrateProbeResult{Err: context.DeadlineExceeded}
+	}
+	code, res = postJSON("api/do", `{"op":"calibrate_dns"}`)
+	if code != 200 || res["ok"] != false || res["error"] != "no_internet" {
+		t.Fatalf("expected no_internet, got %d %+v", code, res)
+	}
+
+	// 7. calibrate_dns succeeds on direct connection: sets home_country, fills defaults + adds direct DNS country, enables warn if off.
+	g.Update(time.Now(), func(cfg *config.Config) {
+		cfg.DNSCheck = "off"
+		cfg.DNSBlockedCountries = []string{}
+	})
+	s.CalibrateProbe = func(context.Context, *config.Config) CalibrateProbeResult {
+		return CalibrateProbeResult{
+			IP:         "198.51.100.10",
+			Country:    "KZ",
+			DNS:        "198.51.100.53",
+			DNSCountry: "AM",
+			IPv6:       "2001:db8::1",
+		}
+	}
+	code, res = postJSON("api/calibrate-dns", `{}`)
+	if code != 200 || res["ok"] != true || res["home_country"] != "KZ" || res["dns_country"] != "AM" || res["dns_check"] != "warn" || res["ipv6_detected"] != true {
+		t.Fatalf("unexpected successful calibration response: %d %+v", code, res)
+	}
+	cfg := g.Snapshot(time.Now()).Config
+	if cfg.HomeCountry != "KZ" || cfg.DNSCheck != "warn" {
+		t.Fatalf("config not updated after calibration: home=%q dns_check=%q", cfg.HomeCountry, cfg.DNSCheck)
+	}
+	hasAM, hasRU := false, false
+	for _, cc := range cfg.DNSBlockedCountries {
+		if cc == "AM" {
+			hasAM = true
+		}
+		if cc == "RU" {
+			hasRU = true
+		}
+	}
+	if !hasRU || !hasAM {
+		t.Fatalf("expected default blocked countries + AM after calibration, got %v", cfg.DNSBlockedCountries)
+	}
+}

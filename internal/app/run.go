@@ -56,6 +56,7 @@ func NewRunnerWithProcs(ctx context.Context, cfg *config.Config, ctrl procs.Cont
 		Procs:       ctrl,
 		SaveConfig:  r.save,
 		OnProcError: r.onProcError,
+		Logf:        Logf,
 		Self:        os.Getpid(),
 	})
 	return r
@@ -201,6 +202,7 @@ func (r *Runner) probe(c *config.Config) {
 		SetCloudURL(c.Infra.EffectiveCloudURL())
 		r.geo.SetServices(c.Infra.EffectiveGeoServices())
 		var res guard.ProbeResult
+		res.HasProxy = netwatch.SystemProxy() != nil
 		var v6 netwatch.IPResult
 		var err6 error = netwatch.ErrOffline
 		var wg sync.WaitGroup

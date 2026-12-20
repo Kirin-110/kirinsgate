@@ -20,7 +20,19 @@ import (
 const (
 	childEnv               = "KIRINSGATE_CHILD"
 	exitCodeAlreadyRunning = 42
+
+	winExitDbgTerminateProcess uint32 = 0x40010004 // DBG_TERMINATE_PROCESS (Windows session shutdown/logoff)
+	winExitDllInitFailedLogoff uint32 = 0xC000026B // STATUS_DLL_INIT_FAILED_LOGOFF (system shutting down)
+	winExitControlC            uint32 = 0xC000013A // STATUS_CONTROL_C_EXIT
 )
+
+func isWindowsShutdownExitCode(code uint32) bool {
+	switch code {
+	case winExitDbgTerminateProcess, winExitDllInitFailedLogoff, winExitControlC:
+		return true
+	}
+	return false
+}
 
 func holdLedgerPath() string { return filepath.Join(app.Dir(), "hold.json") }
 
@@ -60,6 +72,9 @@ func handleDuplicateLaunch(tray bool, openPanelFn func(string) error, notifyFn f
 // so the supervisor must exit without touching the running instance's state.
 func shouldReleaseOnChildExit(err error) (stop bool, release bool) {
 	if err == nil {
+		return true, true
+	}
+	if isOSShutdownExit(err) {
 		return true, true
 	}
 	var exit *exec.ExitError
@@ -139,6 +154,7 @@ func supervise() bool {
 		app.Logf("Kirins;Gate crashed (%v), restarting", err)
 		if len(crashes) > 5 {
 			app.Logf("Kirins;Gate crashed too many times, stopping (releasing held apps)")
+			app.ClearWatchdogCrash()
 			app.EnqueueWatchdogTelemetry(lastCfg, version, err.Error(), heldCount)
 			procs.ReleaseLedger(holdLedgerPath())
 			app.Notify(ui.T("crash.t"), ui.T("crash.b", app.LogPath()))

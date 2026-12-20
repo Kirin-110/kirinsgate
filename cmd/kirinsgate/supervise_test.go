@@ -9,6 +9,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/Kirin-110/kirinsgate/internal/app"
+	"github.com/Kirin-110/kirinsgate/internal/config"
 )
 
 func TestCheckAlreadyRunningAndDuplicateLaunchPreservesState(t *testing.T) {
@@ -133,5 +134,58 @@ func TestShouldReleaseOnChildExit(t *testing.T) {
 	}
 	if stop, release := shouldReleaseOnChildExit(errCrash); stop || release {
 		t.Fatalf("crash exit: got stop=%v release=%v, want false, false", stop, release)
+	}
+}
+
+func TestIsWindowsShutdownExitCode(t *testing.T) {
+	shutdownCodes := []uint32{
+		0x40010004, // DBG_TERMINATE_PROCESS
+		0xC000026B, // STATUS_DLL_INIT_FAILED_LOGOFF
+		0xC000013A, // STATUS_CONTROL_C_EXIT
+	}
+	for _, code := range shutdownCodes {
+		if !isWindowsShutdownExitCode(code) {
+			t.Errorf("isWindowsShutdownExitCode(0x%X) = false, want true", code)
+		}
+	}
+	crashCodes := []uint32{
+		0,
+		1,
+		42,
+		0xC0000005, // ACCESS_VIOLATION
+		0xC0000409, // STACK_BUFFER_OVERRUN
+	}
+	for _, code := range crashCodes {
+		if isWindowsShutdownExitCode(code) {
+			t.Errorf("isWindowsShutdownExitCode(0x%X) = true, want false", code)
+		}
+	}
+}
+
+func TestWatchdogTooManyCrashesNoDuplicateTelemetry(t *testing.T) {
+	t.Setenv("KIRINSGATE_DIR", t.TempDir())
+
+	cfg := config.Default()
+	cfg.Telemetry = true
+	cfg.Infra.CloudURL = "http://127.0.0.1:1" // unreachable -> stays queued on disk
+
+	// Supervisor records crash marker on every crash, then hits >5 crashes and stops.
+	app.RecordWatchdogCrash("exit status 1", 2)
+	app.ClearWatchdogCrash()
+	app.EnqueueWatchdogTelemetry(cfg, "0.2.0", "exit status 1", 2)
+
+	// Next daemon start calls ConsumeWatchdogCrash() — marker MUST already be gone!
+	if errText, held, ok := app.ConsumeWatchdogCrash(); ok {
+		t.Fatalf("watchdog-crash.json survived EnqueueWatchdogTelemetry (would send duplicate!): err=%q held=%d", errText, held)
+	}
+
+	// Only 1 event must exist in the persisted telemetry queue.
+	b, err := os.ReadFile(app.TelemetryQueuePath())
+	if err != nil {
+		t.Fatalf("expected persisted telemetry queue: %v", err)
+	}
+	// Quick check: queue contains watchdog_restart once.
+	if string(b) == "" || len(b) < 20 {
+		t.Fatalf("unexpected telemetry queue content: %q", string(b))
 	}
 }

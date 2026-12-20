@@ -30,7 +30,7 @@ const L = {
     lead_history: "Последние события",
     lead_settings: "Изменения сохраняются сразу",
     ip: "Внешний IP", ipv6: "IPv6", dns: "DNS", network: "Сеть", none: "нет", offline: "нет интернета", checking: "проверяю…",
-    ipv6_none: "IPv6 нет или он выключен", dns_ok: "та же страна, что у IP", dns_leak: "идёт мимо VPN",
+    ipv6_none: "IPv6 нет или он выключен", dns_ok: "утечки нет", dns_leak: "идёт мимо VPN",
     h_ok: "Защита включена", h_frozen: "Приложения заморожены", h_blocked: "Приложения закрыты", h_starting: "Проверяю IP…", close_in: "закрою через",
     no_apps: "Защищаемые приложения не запущены", dns_unknown: "не удалось определить",
     trusted_net: "Доверенная сеть", usual_net: "Обычная сеть", unknown_net: "Роутер не виден",
@@ -45,11 +45,26 @@ const L = {
     here: "вы здесь", rename: "Переименовать",
     s_saves: "раз VPN вернулся вовремя", s_freezes: "заморозок", s_blocks: "раз закрыл приложения", s_time: "в заморозке всего",
     legend_saves: "вернулся вовремя", legend_blocks: "закрыто", legend_other: "заморожено", trusted_list: "Доверенные сети", session: "С запуска Kirins;Gate",
-    g_protect: "Защита", g_iface: "Интерфейс", g_system: "Система", g_files: "Файлы и помощь",
+    g_protect: "Защита", g_dns: "Защита DNS и калибровка", g_iface: "Интерфейс", g_system: "Система", g_files: "Файлы и помощь",
     o_freeze: "Замораживать при смене сети", o_freeze_d: "Пока Kirins;Gate проверяет IP, обычно доля секунды",
     o_offline: "Замораживать без интернета", o_offline_d: "Когда интернет пропал целиком",
     o_ipv6: "Проверять IPv6", o_ipv6_d: "Ловит VPN, которые заворачивают только IPv4",
-    o_dns: "Утечка DNS", o_dns_d: "Запросы к сайтам идут мимо VPN", dns_warn: "Предупреждать", dns_block: "Замораживать", dns_off: "Не проверять",
+    o_dns: "Режим проверки DNS", o_dns_d: "Гибрид ловит утечку на домашний/опасный DNS без ложных срабатываний на Anycast",
+    dns_off: "Выкл", dns_warn: "Гибрид: предупреждать", dns_block: "Гибрид: блокировать", dns_strict: "Строгий (страна DNS = VPN)",
+    o_home_cc: "Домашняя страна", o_home_cc_d: "Автоопределяется без VPN или калибровкой (2-буквенный код ISO, например RU)",
+    home_cc_ph: "Авто", save: "Сохранить", clear: "Очистить", reset_defaults: "Сбросить по умолчанию",
+    o_dns_blocked: "Опасные страны DNS", o_dns_blocked_d: "Коды стран через запятую — считаются утечкой в гибридных режимах, если не разрешены",
+    dns_cur: "Текущий DNS",
+    calib_t: "Калибровка без VPN",
+    calib_s1: "Выключите VPN на пару секунд (защищаемые приложения останутся на паузе).",
+    calib_s2: "Нажмите «Запустить калибровку» — программа сама определит домашнюю страну и прямой DNS и сохранит настройки.",
+    calib_s3: "Включите VPN обратно.",
+    calib_btn: "Запустить калибровку", calib_running: "Калибрую…",
+    calib_ok: "Калибровка завершена", calib_home: "Домашняя страна", calib_dns: "Прямой DNS", calib_mode: "Режим",
+    calib_v6: "Обнаружен IPv6 — убедитесь, что он не утекает при включённом VPN.",
+    calib_vpn: "Похоже, VPN ещё включён", calib_vpn_hint: "Выключите VPN на пару секунд и нажмите «Запустить калибровку» ещё раз.",
+    calib_no_net: "Нет интернета или сервисы определения IP не ответили.",
+    calib_geo_fail: "IP получен, но не удалось определить страну. Попробуйте ещё раз.",
     o_grace: "Ждать разрешённый IP", o_grace_d: "Потом приложения закрываются", o_close: "Ждать закрытия", o_close_d: "Потом закрыть принудительно",
     o_interval: "Сверять IP раз в", o_interval_d: "Когда всё в порядке", o_agree: "Сервисов должны совпасть", o_agree_d: "Чтобы поверить IP",
     o_menubar: "Рядом со значком", mb_ip: "Страна и IP", mb_country: "Только страна", mb_icon: "Ничего",
@@ -106,7 +121,7 @@ const L = {
     lead_history: "Recent events",
     lead_settings: "Changes are saved right away",
     ip: "Public IP", ipv6: "IPv6", dns: "DNS", network: "Network", none: "none", offline: "no internet", checking: "checking…",
-    ipv6_none: "No IPv6, or it's off", dns_ok: "same country as the IP", dns_leak: "bypasses the VPN",
+    ipv6_none: "No IPv6, or it's off", dns_ok: "no leak", dns_leak: "bypasses the VPN",
     h_ok: "Protection is on", h_frozen: "Apps are frozen", h_blocked: "Apps are closed", h_starting: "Checking IP…", close_in: "closing in",
     no_apps: "No protected apps are running", dns_unknown: "couldn't tell",
     trusted_net: "Trusted network", usual_net: "Regular network", unknown_net: "Router not visible",
@@ -121,11 +136,26 @@ const L = {
     here: "you're here", rename: "Rename",
     s_saves: "times the VPN came back in time", s_freezes: "freezes", s_blocks: "times apps were closed", s_time: "spent frozen",
     legend_saves: "back in time", legend_blocks: "closed", legend_other: "frozen", trusted_list: "Trusted networks", session: "Since Kirins;Gate started",
-    g_protect: "Protection", g_iface: "Interface", g_system: "System", g_files: "Files and help",
+    g_protect: "Protection", g_dns: "DNS Protection & Calibration", g_iface: "Interface", g_system: "System", g_files: "Files and help",
     o_freeze: "Freeze on network change", o_freeze_d: "While Kirins;Gate checks the IP, usually a split second",
     o_offline: "Freeze when offline", o_offline_d: "When the internet is gone entirely",
     o_ipv6: "Check IPv6", o_ipv6_d: "Catches VPNs that tunnel IPv4 only",
-    o_dns: "DNS leaks", o_dns_d: "Lookups bypass the VPN", dns_warn: "Warn", dns_block: "Freeze", dns_off: "Don't check",
+    o_dns: "DNS leak check mode", o_dns_d: "Hybrid catches home/high-risk DNS leaks without false alarms on Anycast resolvers",
+    dns_off: "Off", dns_warn: "Hybrid: warn", dns_block: "Hybrid: block", dns_strict: "Strict (DNS country = VPN)",
+    o_home_cc: "Home country", o_home_cc_d: "Auto-detected without VPN or via calibration (2-letter ISO code, e.g. RU)",
+    home_cc_ph: "Auto", save: "Save", clear: "Clear", reset_defaults: "Reset defaults",
+    o_dns_blocked: "Blocked DNS countries", o_dns_blocked_d: "Comma-separated country codes treated as leaks in hybrid modes unless allowed",
+    dns_cur: "Current DNS",
+    calib_t: "Calibrate without VPN",
+    calib_s1: "Turn off your VPN for a few seconds (protected apps stay paused).",
+    calib_s2: "Click «Run calibration» — Kirins;Gate detects your home country and direct DNS and saves them.",
+    calib_s3: "Turn your VPN back on.",
+    calib_btn: "Run calibration", calib_running: "Calibrating…",
+    calib_ok: "Calibration complete", calib_home: "Home country", calib_dns: "Direct DNS", calib_mode: "Mode",
+    calib_v6: "Public IPv6 detected — make sure IPv6 is not leaking when VPN is on.",
+    calib_vpn: "VPN still appears to be on", calib_vpn_hint: "Turn off your VPN for a few seconds and click «Run calibration» again.",
+    calib_no_net: "No internet connection or IP services unreachable.",
+    calib_geo_fail: "Got public IP, but could not determine country. Please try again.",
     o_grace: "Wait for an allowed IP", o_grace_d: "Then the apps are closed", o_close: "Wait for apps to quit", o_close_d: "Then force them",
     o_interval: "Check the IP every", o_interval_d: "While all is well", o_agree: "Services must agree", o_agree_d: "To trust an IP",
     o_menubar: "Next to the icon", mb_ip: "Country and IP", mb_country: "Country only", mb_icon: "Nothing",
@@ -182,6 +212,8 @@ let page = (location.hash || "#overview").slice(1);
 let countries = [];
 let openRule = null; // app id whose rule editor is open
 let lastJSON = "";
+let calibrating = false;
+let calibResult = null;
 const t = (k) => (L[S?.lang] || L.ru)[k] || L.en[k] || k;
 
 async function api(op, data = {}) {
@@ -435,11 +467,32 @@ function selSet(key, title, desc, value, opts) {
   return `<div class="set"><div class="txt"><b>${title}</b>${desc ? `<span>${desc}</span>` : ""}</div><div class="field"><select data-sel="${key}">${opts.map(([v, l]) => `<option value="${v}" ${v === value ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>`;
 }
 
+function renderCalibResult() {
+  if (!calibResult) return "";
+  if (calibResult.ok) {
+    const dnsStr = calibResult.dns_country ? ccName(calibResult.dns_country) : t("none");
+    const v6Note = calibResult.ipv6_detected ? `<div class="calib-v6">⚠ ${t("calib_v6")}</div>` : "";
+    return `<div class="calib-res ok"><b>✓ ${t("calib_ok")}</b>
+      <div>${t("calib_home")}: <b>${ccName(calibResult.home_country)}</b> · ${t("calib_dns")}: <b>${dnsStr}</b> · ${t("calib_mode")}: <b>${esc(t("dns_" + calibResult.dns_check))}</b></div>
+      ${v6Note}</div>`;
+  }
+  if (calibResult.vpn_still_on) {
+    const ccPart = calibResult.detected_country ? ` (${ccName(calibResult.detected_country)})` : "";
+    return `<div class="calib-res warn"><b>⚠ ${t("calib_vpn")}${ccPart}</b><div>${t("calib_vpn_hint")}</div></div>`;
+  }
+  const errTxt = calibResult.error === "no_internet" ? t("calib_no_net")
+    : calibResult.error === "geo_failed" ? t("calib_geo_fail")
+    : esc(calibResult.error || "Error");
+  return `<div class="calib-res bad"><b>✕ ${errTxt}</b></div>`;
+}
+
 function settings() {
   const s = S.settings;
   const inf = S.infra?.config || {};
   const subs = inf.subdomains || {};
   const tgConfigured = S.telegram?.configured;
+  const blockedStr = (s.dns_blocked_countries || []).join(", ");
+  const curDNSInfo = S.dns ? `<div class="dns-cur muted">${t("dns_cur")}: <b class="selectable">${esc(S.dns)}</b>${S.dnsCountry ? ` · ${country(S.dnsCountry)}` : ""}</div>` : "";
   return `<h2>${t("g_protect")}</h2><div class="card">
     ${toggleSet("freeze_on_network_change", t("o_freeze"), t("o_freeze_d"), s.freeze_on_network_change)}
     ${toggleSet("freeze_on_sleep", t("o_sleep"), t("o_sleep_d"), s.freeze_on_sleep)}
@@ -449,11 +502,40 @@ function settings() {
     ${toggleSet("flush_dns_on_change", t("o_flush_dns"), t("o_flush_dns_d"), s.flush_dns_on_change)}
     ${toggleSet("check_ai_routes", t("o_ai_routes"), t("o_ai_routes_d"), s.check_ai_routes)}
     ${toggleSet("check_timezone", t("o_tz"), t("o_tz_d"), s.check_timezone)}
-    ${selSet("dns_check", t("o_dns"), t("o_dns_d"), s.dns_check, [["warn", t("dns_warn")], ["block", t("dns_block")], ["off", t("dns_off")]])}
     ${numSet("grace", t("o_grace"), t("o_grace_d"), s.grace)}
     ${numSet("close_timeout", t("o_close"), t("o_close_d"), s.close_timeout)}
     ${numSet("check_interval", t("o_interval"), t("o_interval_d"), s.check_interval)}
     ${numSet("min_agree", t("o_agree"), t("o_agree_d"), s.min_agree, "")}
+  </div>
+  <h2>${t("g_dns")}</h2><div class="card">
+    ${selSet("dns_check", t("o_dns"), t("o_dns_d"), s.dns_check, [["off", t("dns_off")], ["warn", t("dns_warn")], ["block", t("dns_block")], ["strict", t("dns_strict")]])}
+    <div class="set"><div class="txt"><b>${t("o_home_cc")}</b><span>${t("o_home_cc_d")}</span></div>
+      <div class="field">
+        <input id="homeCountryInput" maxlength="2" style="width:68px;text-transform:uppercase;text-align:center" value="${esc(s.home_country || "")}" placeholder="${t("home_cc_ph")}">
+        <button class="btn small primary" id="homeCountrySave">${t("save")}</button>
+        ${s.home_country ? `<button class="btn small" id="homeCountryClear">${t("clear")}</button>` : ""}
+      </div>
+    </div>
+    <div class="set dns-blocked-set"><div class="txt"><b>${t("o_dns_blocked")}</b><span>${t("o_dns_blocked_d")}</span>
+      <div class="add" style="margin-top:8px">
+        <input id="dnsBlockedInput" value="${esc(blockedStr)}" placeholder="RU, BY, CN, HK, IR, KP, SY, CU, VE">
+        <button class="btn small primary" id="dnsBlockedSave">${t("save")}</button>
+        <button class="btn small" id="dnsBlockedReset">${t("reset_defaults")}</button>
+      </div>
+    </div></div>
+    <div class="set dns-calib"><div class="txt">
+      <b>${t("calib_t")}</b>
+      <ol class="calib-steps">
+        <li>${t("calib_s1")}</li>
+        <li>${t("calib_s2")}</li>
+        <li>${t("calib_s3")}</li>
+      </ol>
+      ${curDNSInfo}
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" id="dnsCalibRun" ${calibrating ? "disabled" : ""}>${calibrating ? `<span class="spin"></span> ${t("calib_running")}` : t("calib_btn")}</button>
+      </div>
+      ${renderCalibResult()}
+    </div></div>
   </div>
   <h2>${t("g_iface")}</h2><div class="card">
     ${selSet("theme", t("o_theme"), "", s.theme || "system", [["system", t("th_sys")], ["light", t("th_light")], ["dark", t("th_dark")]])}
@@ -625,9 +707,44 @@ function countryCode(v) {
 }
 
 document.addEventListener("click", async (e) => {
-  const el = e.target.closest("[data-op],[data-url],[data-go],[data-rule],[data-addcbtn],[data-addipbtn],[data-rename],#cAdd,#trustBtn,#profAdd,#infSave");
+  const el = e.target.closest("[data-op],[data-url],[data-go],[data-rule],[data-addcbtn],[data-addipbtn],[data-rename],#cAdd,#trustBtn,#profAdd,#infSave,#homeCountrySave,#homeCountryClear,#dnsBlockedSave,#dnsBlockedReset,#dnsCalibRun");
   if (!el) return;
   e.preventDefault();
+  if (el.id === "homeCountrySave") {
+    const val = document.getElementById("homeCountryInput").value.trim().toUpperCase();
+    if (await api("set_home_country", { value: val })) toast(t("saved"));
+    return;
+  }
+  if (el.id === "homeCountryClear") {
+    if (await api("set_home_country", { value: "" })) toast(t("saved"));
+    return;
+  }
+  if (el.id === "dnsBlockedSave") {
+    const val = document.getElementById("dnsBlockedInput").value.trim();
+    if (await api("set_dns_blocked_countries", { value: val })) toast(t("saved"));
+    return;
+  }
+  if (el.id === "dnsBlockedReset") {
+    if (await api("reset_dns_blocked_countries")) toast(t("saved"));
+    return;
+  }
+  if (el.id === "dnsCalibRun") {
+    if (calibrating) return;
+    calibrating = true;
+    calibResult = null;
+    render();
+    try {
+      const r = await fetch("/api/calibrate-dns", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      calibResult = await r.json().catch(() => ({ ok: false, error: r.statusText }));
+    } catch (err) {
+      calibResult = { ok: false, error: "no_internet" };
+    } finally {
+      calibrating = false;
+      await refresh(true);
+      render();
+    }
+    return;
+  }
   if (el.id === "profAdd") {
     const name = document.getElementById("profName").value.trim();
     if (name && await api("save_profile", { value: name })) toast(t("saved"));
@@ -707,6 +824,8 @@ document.addEventListener("keydown", (e) => {
   const el = e.target;
   const btn = el.dataset.addc !== undefined ? document.querySelector(`[data-addcbtn="${CSS.escape(el.dataset.addc)}"]`)
     : el.dataset.addip !== undefined ? document.querySelector(`[data-addipbtn="${CSS.escape(el.dataset.addip)}"]`)
+    : el.id === "homeCountryInput" ? document.getElementById("homeCountrySave")
+    : el.id === "dnsBlockedInput" ? document.getElementById("dnsBlockedSave")
     : el.id === "netName" ? document.getElementById("trustBtn") : el.id === "cMatch" ? document.getElementById("cAdd") : null;
   if (btn) btn.click();
 });

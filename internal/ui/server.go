@@ -23,6 +23,7 @@ import (
 	"github.com/Kirin-110/kirinsgate/internal/app"
 	"github.com/Kirin-110/kirinsgate/internal/config"
 	"github.com/Kirin-110/kirinsgate/internal/guard"
+	"github.com/Kirin-110/kirinsgate/internal/netwatch"
 	"github.com/Kirin-110/kirinsgate/internal/procs"
 	"github.com/Kirin-110/kirinsgate/internal/tzcheck"
 )
@@ -43,6 +44,8 @@ type Server struct {
 	UpdateInfo      func() UpdateInfo
 	InstallUpdate   func()
 	OpenPanel       func(page string)
+	// Optional hook overriding the live probe used by calibrate_dns (for tests).
+	CalibrateProbe func(ctx context.Context, cfg *config.Config) CalibrateProbeResult
 
 	news *whatsNew
 
@@ -107,6 +110,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("GET /api/countries", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, countryList()) })
 	mux.HandleFunc("POST /api/do", s.do)
+	mux.HandleFunc("POST /api/calibrate-dns", s.calibrateDNSHandler)
 
 	srv := &http.Server{Handler: s.guardRequest(mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -302,6 +306,9 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			"freeze_on_network_change": cfg.FreezeOnNetworkChange, "freeze_on_sleep": cfg.FreezeOnSleep,
 			"block_when_offline": cfg.BlockWhenOffline, "close_apps": cfg.CloseApps,
 			"check_ipv6": cfg.CheckIPv6, "dns_check": cfg.DNSCheck,
+			"dns_blocked_countries":         nonNilStrings(cfg.DNSBlockedCountries),
+			"home_country":                  cfg.HomeCountry,
+			"default_dns_blocked_countries": config.DefaultDNSBlockedCountries,
 			"flush_dns_on_change": cfg.FlushDNSOnChange, "check_ai_routes": cfg.CheckAIRoutes,
 			"check_timezone": cfg.CheckTimezone, "notifications": cfg.Notifications,
 			"menubar": cfg.MenuBar, "theme": cfg.Theme,
@@ -427,12 +434,20 @@ func (s *Server) do(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if a.Op == "calibrate_dns" {
+		writeJSON(w, s.calibrateDNS(r.Context()))
+		return
+	}
 	if err := s.apply(a); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) calibrateDNSHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.calibrateDNS(r.Context()))
 }
 
 func (s *Server) apply(a action) error {
@@ -595,6 +610,32 @@ func (s *Server) apply(a action) error {
 		s.leakMu.Unlock()
 	case "settings":
 		return s.settings(now, a.Settings)
+	case "set_dns_check":
+		v := strings.TrimSpace(a.Value)
+		if !slices.Contains([]string{"off", "warn", "block", "strict"}, v) {
+			return errors.New("bad dns_check: " + strconv.Quote(v))
+		}
+		g.Update(now, func(c *config.Config) { c.DNSCheck = v })
+	case "set_dns_blocked_countries":
+		codes, err := parseCountryCodes(a.Countries, a.Value)
+		if err != nil {
+			return err
+		}
+		g.Update(now, func(c *config.Config) { c.DNSBlockedCountries = codes })
+	case "reset_dns_blocked_countries":
+		g.Update(now, func(c *config.Config) {
+			c.DNSBlockedCountries = append([]string(nil), config.DefaultDNSBlockedCountries...)
+		})
+	case "set_home_country":
+		v := strings.TrimSpace(a.Value)
+		if v != "" {
+			cc := config.NormalizeCountryCode(v)
+			if cc == "" {
+				return errors.New(T("panel.err.country"))
+			}
+			v = cc
+		}
+		g.Update(now, func(c *config.Config) { c.HomeCountry = v })
 	case "autostart":
 		return app.SetAutostart(a.Value == "on")
 	case "open_config":
@@ -770,7 +811,7 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 			}
 		}
 		for k, allowed := range map[string][]string{
-			"dns_check": {"warn", "block", "off"}, "menubar": {"ip", "country", "icon"},
+			"dns_check": {"warn", "block", "strict", "off"}, "menubar": {"ip", "country", "icon"},
 			"theme": {"system", "light", "dark"}, "language": {"auto", "ru", "en"},
 			"usage_ping": {"ask", "on", "off"},
 		} {
@@ -795,6 +836,208 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 				}
 			}
 		}
+		if v, ok := m["home_country"].(string); ok {
+			trimmed := strings.TrimSpace(v)
+			if trimmed == "" {
+				c.HomeCountry = ""
+			} else if cc := config.NormalizeCountryCode(trimmed); cc != "" {
+				c.HomeCountry = cc
+			} else {
+				err = errors.New(T("panel.err.country"))
+			}
+		}
+		if rawList, ok := m["dns_blocked_countries"]; ok {
+			switch vv := rawList.(type) {
+			case string:
+				codes, perr := parseCountryCodes(nil, vv)
+				if perr != nil {
+					err = perr
+				} else {
+					c.DNSBlockedCountries = codes
+				}
+			case []any:
+				strs := make([]string, 0, len(vv))
+				for _, item := range vv {
+					if s, ok := item.(string); ok {
+						strs = append(strs, s)
+					}
+				}
+				codes, perr := parseCountryCodes(strs, "")
+				if perr != nil {
+					err = perr
+				} else {
+					c.DNSBlockedCountries = codes
+				}
+			}
+		}
 	})
 	return err
+}
+
+// CalibrateProbeResult holds live network measurements used by DNS calibration.
+type CalibrateProbeResult struct {
+	IP         string
+	Country    string
+	DNS        string
+	DNSCountry string
+	IPv6       string
+	Err        error
+}
+
+func defaultCalibrateProbe(ctx context.Context, cfg *config.Config) CalibrateProbeResult {
+	var res CalibrateProbeResult
+	geo := netwatch.NewGeo()
+	geo.SetServices(cfg.Infra.EffectiveGeoServices())
+
+	var v6 netwatch.IPResult
+	var err6 error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		v4, err := netwatch.PublicIP(ctx, cfg.EffectiveIPServices(), 6*time.Second, false, 1)
+		res.IP, res.Err = v4.IP, err
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		dctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		res.DNS = netwatch.DNSResolverHost(dctx, cfg.Infra.EffectiveDNSHost())
+		cancel()
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		v6, err6 = netwatch.PublicIP(ctx, cfg.EffectiveIPv6Services(), 4*time.Second, true, 1)
+	}()
+	wg.Wait()
+
+	if res.Err == nil && res.IP != "" {
+		res.Country = geo.Country(ctx, res.IP, 5*time.Second)
+	}
+	if res.DNS != "" {
+		res.DNSCountry = geo.Country(ctx, res.DNS, 5*time.Second)
+	}
+	if err6 == nil && v6.IP != "" {
+		res.IPv6 = v6.IP
+	}
+	return res
+}
+
+func (s *Server) calibrateDNS(ctx context.Context) map[string]any {
+	now := time.Now()
+	cfg := s.G.Snapshot(now).Config
+	probeFn := s.CalibrateProbe
+	if probeFn == nil {
+		probeFn = defaultCalibrateProbe
+	}
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	res := probeFn(pctx, cfg)
+	if res.Err != nil || strings.TrimSpace(res.IP) == "" {
+		return map[string]any{
+			"ok":    false,
+			"error": "no_internet",
+		}
+	}
+
+	cc := config.NormalizeCountryCode(res.Country)
+	dnsCC := config.NormalizeCountryCode(res.DNSCountry)
+	ipv6Detected := strings.TrimSpace(res.IPv6) != ""
+
+	allow := cfg.EffectiveAllow()
+	if !allow.IsEmpty() && allow.Matches(res.IP, cc) {
+		msg := "VPN still appears to be on. Turn off VPN and try again."
+		if Lang == "ru" {
+			msg = "Похоже, VPN ещё включён. Выключите VPN и нажмите ещё раз."
+		}
+		if cc != "" {
+			if Lang == "ru" {
+				msg = "Похоже, VPN ещё включён (страна " + cc + "). Выключите VPN и нажмите ещё раз."
+			} else {
+				msg = "VPN still appears to be on (country " + cc + "). Turn off VPN and try again."
+			}
+		}
+		return map[string]any{
+			"ok":               false,
+			"vpn_still_on":     true,
+			"detected_country": cc,
+			"dns_country":      dnsCC,
+			"ipv6_detected":    ipv6Detected,
+			"message":          msg,
+		}
+	}
+
+	if cc == "" {
+		return map[string]any{
+			"ok":            false,
+			"error":         "geo_failed",
+			"dns_country":   dnsCC,
+			"ipv6_detected": ipv6Detected,
+		}
+	}
+
+	var outHome, outDNSCheck string
+	var outBlocked []string
+	s.G.Update(time.Now(), func(c *config.Config) {
+		c.HomeCountry = cc
+		if len(c.DNSBlockedCountries) == 0 {
+			c.DNSBlockedCountries = append([]string(nil), config.DefaultDNSBlockedCountries...)
+		}
+		eff := c.EffectiveAllow()
+		dnsAllowed := slices.Contains(eff.Countries, dnsCC) || (res.DNS != "" && eff.Matches(res.DNS, dnsCC))
+		if dnsCC != "" && dnsCC != cc && !dnsAllowed && !slices.Contains(c.DNSBlockedCountries, dnsCC) {
+			c.DNSBlockedCountries = append(c.DNSBlockedCountries, dnsCC)
+		}
+		if c.DNSCheck == "off" {
+			c.DNSCheck = "warn"
+		}
+		outHome = c.HomeCountry
+		outDNSCheck = c.DNSCheck
+		outBlocked = nonNilStrings(c.DNSBlockedCountries)
+	})
+	return map[string]any{
+		"ok":                    true,
+		"home_country":          outHome,
+		"dns_country":           dnsCC,
+		"dns_check":             outDNSCheck,
+		"dns_blocked_countries": outBlocked,
+		"ipv6_detected":         ipv6Detected,
+	}
+}
+
+func nonNilStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return append([]string(nil), in...)
+}
+
+func parseCountryCodes(list []string, raw string) ([]string, error) {
+	var tokens []string
+	if list != nil {
+		for _, item := range list {
+			parts := strings.FieldsFunc(item, func(r rune) bool {
+				return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+			})
+			tokens = append(tokens, parts...)
+		}
+	} else {
+		tokens = strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+		})
+	}
+	out := make([]string, 0, len(tokens))
+	seen := make(map[string]bool, len(tokens))
+	for _, tok := range tokens {
+		cc := config.NormalizeCountryCode(tok)
+		if cc == "" {
+			return nil, errors.New(T("panel.err.country") + ": " + tok)
+		}
+		if !seen[cc] {
+			seen[cc] = true
+			out = append(out, cc)
+		}
+	}
+	return out, nil
 }
