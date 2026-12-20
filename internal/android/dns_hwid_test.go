@@ -45,19 +45,71 @@ func TestAndroidDNSResolverGetpropCacheAndFallback(t *testing.T) {
 		t.Fatalf("getprop calls = %d, want 2", calls)
 	}
 
-	// Second call within 2s hits cache (0 extra getprop calls).
-	now = now.Add(1500 * time.Millisecond)
+	// Second call within 5s hits cache (0 extra getprop calls).
+	now = now.Add(3 * time.Second)
 	got2 := r.ResolveServers(ctx)
 	if !slices.Equal(got2, want) || calls != 2 {
 		t.Fatalf("expected cached DNS result without extra getprop calls: got=%v calls=%d", got2, calls)
 	}
 
-	// After 2s cache expires and empty props -> falls back to 1.1.1.1:53 and 8.8.8.8:53.
+	// After 5s cache expires and empty props + failed dumpsys -> falls back to 1.1.1.1:53 and 8.8.8.8:53.
 	dns1, dns2 = "", "0.0.0.0"
-	now = now.Add(1 * time.Second)
+	now = now.Add(3 * time.Second)
 	gotFB := r.ResolveServers(ctx)
 	if !slices.Equal(gotFB, []string{"1.1.1.1:53", "8.8.8.8:53"}) {
 		t.Fatalf("fallback DNS = %v, want [1.1.1.1:53 8.8.8.8:53]", gotFB)
+	}
+}
+
+func TestDumpsysConnectivityDNSAndroid16(t *testing.T) {
+	// 1. Real Android 16 dumpsys connectivity with Wi-Fi (active default) + disconnected Cellular.
+	dumpWifiOnly := `
+Active default network: 105
+Current Networks:
+  NetworkAgentInfo{network{102} handle{438086664205} ni{MOBILE[LTE] - DISCONNECTED/DISCONNECTED} lp{{InterfaceName: rmnet_data0 LinkAddresses: [] DnsAddresses: [ /10.0.0.53 ]}} nc{[ Transports: CELLULAR Capabilities: INTERNET ]}}
+  NetworkAgentInfo{network{105} handle{450971566093} ni{WIFI[] - CONNECTED/CONNECTED} lp{{InterfaceName: wlan0 LinkAddresses: [ 192.168.1.42/24 ] DnsAddresses: [ /192.168.1.1,/8.8.8.8, /fe80::1 ]}} nc{[ Transports: WIFI Capabilities: INTERNET&VALIDATED ]}}
+`
+	gotWifi := ParseDumpsysConnectivityDNS(dumpWifiOnly)
+	if !slices.Equal(gotWifi, []string{"192.168.1.1:53", "8.8.8.8:53"}) {
+		t.Fatalf("Wi-Fi DNS = %v, want [192.168.1.1:53 8.8.8.8:53]", gotWifi)
+	}
+
+	// 2. When a CONNECTED VPN network is present alongside Wi-Fi, VPN DNS MUST take priority.
+	dumpWithVPN := dumpWifiOnly + `
+  NetworkAgentInfo{network{108} handle{463856467981} ni{VPN[] - CONNECTED/CONNECTED} lp{{InterfaceName: tun0 LinkAddresses: [ 10.64.0.2/32 ] DnsAddresses: [ /10.64.0.1,/1.1.1.1 ]}} nc{[ Transports: VPN Capabilities: INTERNET&NOT_RESTRICTED ]}}
+`
+	gotVPN := ParseDumpsysConnectivityDNS(dumpWithVPN)
+	if !slices.Equal(gotVPN, []string{"10.64.0.1:53", "1.1.1.1:53"}) {
+		t.Fatalf("VPN DNS = %v, want [10.64.0.1:53 1.1.1.1:53]", gotVPN)
+	}
+
+	// 3. End-to-end ResolveServers uses dumpsys connectivity when getprop net.dns1/2 are empty (Android 16)
+	//    and caches for 5s.
+	now := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
+	dumpsysCalls := 0
+	runner := &mockCmdRunner{
+		fn: func(name string, args []string) ([]byte, error) {
+			if name == "getprop" {
+				return []byte("\n"), nil
+			}
+			if name == "dumpsys" && len(args) == 1 && args[0] == "connectivity" {
+				dumpsysCalls++
+				return []byte(dumpWithVPN), nil
+			}
+			return nil, errors.New("unexpected")
+		},
+	}
+	res := NewAndroidDNSResolver(runner)
+	res.nowFn = func() time.Time { return now }
+
+	s1 := res.ResolveServers(context.Background())
+	if !slices.Equal(s1, []string{"10.64.0.1:53", "1.1.1.1:53"}) || dumpsysCalls != 1 {
+		t.Fatalf("first ResolveServers = %v (dumpsysCalls=%d)", s1, dumpsysCalls)
+	}
+	now = now.Add(4 * time.Second)
+	s2 := res.ResolveServers(context.Background())
+	if !slices.Equal(s2, s1) || dumpsysCalls != 1 {
+		t.Fatalf("cached ResolveServers = %v (dumpsysCalls=%d, want 1)", s2, dumpsysCalls)
 	}
 }
 

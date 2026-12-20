@@ -35,6 +35,7 @@ const defaultAndroidDataDir = "/data/adb/kirinsgate"
 var version = "dev"
 
 func main() {
+	android.ConfigureAndroidCerts()
 	if strings.TrimSpace(os.Getenv("KIRINSGATE_DIR")) == "" {
 		_ = os.Setenv("KIRINSGATE_DIR", defaultAndroidDataDir)
 	}

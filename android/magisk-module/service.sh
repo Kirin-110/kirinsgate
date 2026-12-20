@@ -25,6 +25,7 @@ if [ ! -x "$BIN" ]; then
 fi
 
 export KIRINSGATE_DIR="$DATA_DIR"
+export SSL_CERT_DIR="/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
 
 # Background watchdog loop with bounded backoff; exits cleanly on code 0 or module removal/disable.
 (

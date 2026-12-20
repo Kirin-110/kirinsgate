@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/Kirin-110/kirinsgate/internal/config"
+	"github.com/Kirin-110/kirinsgate/internal/guard"
 	"github.com/Kirin-110/kirinsgate/internal/procs"
 )
 
@@ -128,5 +130,61 @@ func TestAndroidProcsListFreezeResumeCloseAndPIDReuse(t *testing.T) {
 	}
 	if !slices.Equal(signaled, []string{fmt.Sprintf("700:%d", sigKill)}) {
 		t.Fatalf("expected SIGKILL fallback while fake proc still exists, got %v", signaled)
+	}
+}
+
+func TestAndroidProcsFastDirUIDSkipPreservesSelfAndCanary(t *testing.T) {
+	procRoot := t.TempDir()
+
+	// Create self (500, UID 0), canary (501, UID 0), user app (700, UID 10201),
+	// and an unrelated root process (800, UID 0) whose directory exists WITHOUT status file
+	// (if List() skips it via dirUIDFn, it won't even open /proc/800/status!).
+	writeFakeProc(t, procRoot, 500, 100, 0, "kirinsgate-andr", "/data/adb/modules/kirinsgate/bin/kirinsgate-android\x00daemon\x00", 20)
+	writeFakeProc(t, procRoot, 501, 500, 0, "kirinsgate-andr", "/data/adb/modules/kirinsgate/bin/kirinsgate-android\x00--canary\x00", 25)
+	writeFakeProc(t, procRoot, 700, 200, 10201, "anthropic.claud", "com.anthropic.claude\x00", 4000)
+	if err := os.MkdirAll(filepath.Join(procRoot, "800"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Also create a real-looking system process 801 with status UID 0 to confirm dirUIDFn skips it.
+	writeFakeProc(t, procRoot, 801, 1, 0, "kworker", "kworker\x00", 5)
+
+	ctrl := NewProcsWithRoot(procRoot, filepath.Join(t.TempDir(), "packages.list"), &mockCmdRunner{})
+	ctrl.selfPID = 500
+	ctrl.selfPPID = 100
+
+	// Simulate kernel Stat_t.Uid per /proc/<pid> directory.
+	uidByName := map[string]int{
+		"500": 0,
+		"501": 0,
+		"700": 10201,
+		"800": 0,
+		"801": 0,
+	}
+	ctrl.dirUIDFn = func(info os.FileInfo) (int, bool) {
+		u, ok := uidByName[info.Name()]
+		return u, ok
+	}
+
+	// Verify Guard.SetCanaryPID forwards canaryPID directly to android.Procs.
+	g := guard.New(config.Default(), guard.Deps{
+		Fingerprint: func() string { return "fp" },
+		StartProbe:  func(*config.Config) {},
+		Procs:       ctrl,
+		Self:        500,
+	})
+	g.SetCanaryPID(501)
+
+	list, err := ctrl.List()
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	var gotPIDs []int
+	for _, p := range list {
+		gotPIDs = append(gotPIDs, p.PID)
+	}
+	slices.Sort(gotPIDs)
+	wantPIDs := []int{500, 501, 700}
+	if !slices.Equal(gotPIDs, wantPIDs) {
+		t.Fatalf("List PIDs = %v, want %v (must include self, canary, app; skip system)", gotPIDs, wantPIDs)
 	}
 }

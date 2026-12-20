@@ -199,6 +199,9 @@ func (g *Guard) SetCanaryPID(pid int) {
 	g.canaryPID = pid
 	g.canaryProc = procs.Proc{}
 	g.canaryFrozen = false
+	if setter, ok := g.d.Procs.(interface{ SetCanaryPID(int) }); ok {
+		setter.SetCanaryPID(pid)
+	}
 }
 
 // setConfig applies a config and regroups the apps, keeping each group's state.

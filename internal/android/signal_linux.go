@@ -4,6 +4,7 @@ package android
 
 import (
 	"errors"
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -26,6 +27,19 @@ func toSyscallSignal(sig procSignal) syscall.Signal {
 	default:
 		return syscall.SIGKILL
 	}
+}
+
+// procDirUID extracts the Linux directory owner UID from /proc/<pid> FileInfo
+// so List() can skip system/root processes (< 10000) without opening status/stat/cmdline.
+func procDirUID(info os.FileInfo) (int, bool) {
+	if info == nil {
+		return 0, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return 0, false
+	}
+	return int(st.Uid), true
 }
 
 // sendOSSignal delivers sig to pid, using Linux pidfd when available so the start-time

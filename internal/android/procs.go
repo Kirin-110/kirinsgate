@@ -30,6 +30,7 @@ type Procs struct {
 	selfPID      int
 	selfPPID     int
 	signalFn     func(pid int, sig procSignal, verifyFn func() bool) error
+	dirUIDFn     func(os.FileInfo) (int, bool)
 
 	mu         sync.Mutex
 	canaryPID  int
@@ -54,6 +55,10 @@ func NewProcsWithRoot(procRoot, packagesPath string, runner CmdRunner) *Procs {
 	if runner == nil {
 		runner = ExecRunner{}
 	}
+	var dirUIDFn func(os.FileInfo) (int, bool)
+	if procRoot == defaultProcRoot {
+		dirUIDFn = procDirUID
+	}
 	return &Procs{
 		procRoot:     procRoot,
 		packagesPath: packagesPath,
@@ -61,6 +66,7 @@ func NewProcsWithRoot(procRoot, packagesPath string, runner CmdRunner) *Procs {
 		selfPID:      os.Getpid(),
 		selfPPID:     os.Getppid(),
 		signalFn:     sendOSSignal,
+		dirUIDFn:     dirUIDFn,
 	}
 }
 
@@ -126,15 +132,28 @@ func (c *Procs) List() ([]procs.Proc, error) {
 	canaryPID := c.canaryPID
 	c.mu.Unlock()
 
-	out := make([]procs.Proc, 0, len(ents))
+	out := make([]procs.Proc, 0, 64)
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
 		}
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 1 {
+		if err != nil || pid <= 1 || pid == c.selfPPID {
 			continue
 		}
+
+		// Fast path: stat /proc/<pid> owner UID and skip root/system processes (< 10000)
+		// without opening status/stat/cmdline, while always preserving selfPID and canaryPID.
+		isSelf := pid == c.selfPID
+		isKnownCanary := canaryPID > 1 && pid == canaryPID
+		if c.dirUIDFn != nil && !isSelf && !isKnownCanary {
+			if info, ierr := e.Info(); ierr == nil {
+				if dirUID, ok := c.dirUIDFn(info); ok && dirUID < MinAppUID {
+					continue
+				}
+			}
+		}
+
 		dir := filepath.Join(c.procRoot, e.Name())
 		uid, ppid, comm, ok := readProcStatus(dir)
 		if !ok {
@@ -146,8 +165,7 @@ func (c *Procs) List() ([]procs.Proc, error) {
 		}
 		basePkg, fullArgs := readProcCmdline(dir)
 
-		isSelf := pid == c.selfPID
-		isCanary := (canaryPID > 1 && pid == canaryPID) || (ppid == c.selfPID && strings.Contains(fullArgs, "--canary"))
+		isCanary := isKnownCanary || (ppid == c.selfPID && strings.Contains(fullArgs, "--canary"))
 
 		if isSelf || isCanary {
 			name := basePkg
