@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "KirinsGateAndroid"
 include(":app")
+include(":probe")
