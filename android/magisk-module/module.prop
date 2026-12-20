@@ -1,0 +1,6 @@
+id=kirinsgate
+name=Kirins;Gate Root Daemon
+version=v0.2.0
+versionCode=200
+author=Kirin-110
+description=Root kill-switch daemon (per-UID iptables/ip6tables, SIGSTOP/force-stop, hybrid DNS leak guard, stealth profile sync) for Android 16/17.

@@ -13,17 +13,40 @@ import (
 const hwidSaltPrefix = "kirinsgate-hwid-v1:"
 
 var (
-	hwidOnce sync.Once
-	hwidVal  string
+	hwidMu       sync.Mutex
+	hwidProvider func() string
+	hwidOnce     sync.Once
+	hwidVal      string
 )
+
+// SetHWIDProvider installs a custom raw device ID provider (e.g. Android serial/android_id)
+// to be queried before falling back to desktop machine-id files. Must be called before
+// the first HWID() call.
+func SetHWIDProvider(fn func() string) {
+	hwidMu.Lock()
+	hwidProvider = fn
+	hwidMu.Unlock()
+}
 
 // HWID returns a stable 64-character hex SHA-256 hash of the machine identifier.
 // The raw OS machine ID is never exposed or transmitted.
 func HWID() string {
 	hwidOnce.Do(func() {
-		hwidVal = computeHWID(readRawMachineID())
+		hwidVal = computeHWID(resolveRawMachineID())
 	})
 	return hwidVal
+}
+
+func resolveRawMachineID() string {
+	hwidMu.Lock()
+	fn := hwidProvider
+	hwidMu.Unlock()
+	if fn != nil {
+		if s := strings.TrimSpace(fn()); s != "" {
+			return s
+		}
+	}
+	return readRawMachineID()
 }
 
 func computeHWID(raw string) string {

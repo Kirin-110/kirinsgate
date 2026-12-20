@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Kirin-110/kirinsgate/internal/config"
 )
@@ -195,8 +196,28 @@ type Target struct {
 	Rule Rule
 }
 
+var (
+	targetResolverMu sync.RWMutex
+	targetResolver   func(*config.Config) []Target
+)
+
+// SetTargetResolver overrides how Targets resolves config apps into process match rules
+// (used by the Android daemon to map presets and package names to Android packages).
+// Pass nil to restore the default desktop preset resolver.
+func SetTargetResolver(fn func(*config.Config) []Target) {
+	targetResolverMu.Lock()
+	targetResolver = fn
+	targetResolverMu.Unlock()
+}
+
 // Targets builds the list of apps to protect from the config.
 func Targets(c *config.Config) []Target {
+	targetResolverMu.RLock()
+	fn := targetResolver
+	targetResolverMu.RUnlock()
+	if fn != nil {
+		return fn(c)
+	}
 	var ts []Target
 	for _, id := range c.Apps {
 		if p, ok := PresetByID(id); ok {

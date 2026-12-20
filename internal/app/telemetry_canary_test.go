@@ -588,3 +588,28 @@ func TestObserveGuardDNSLeakTelemetry(t *testing.T) {
 		t.Fatalf("empty countries fallback failed: reason=%q cc=%q", reason2, cc2)
 	}
 }
+
+func TestPlatformOSAndHWIDProviderHooks(t *testing.T) {
+	t.Cleanup(func() {
+		SetPlatformOS("")
+		SetHWIDProvider(nil)
+	})
+
+	SetPlatformOS("android")
+	if got := PlatformOS(); got != "android" {
+		t.Fatalf("PlatformOS() = %q, want android", got)
+	}
+	SetPlatformOS("")
+	if got := PlatformOS(); got == "" || got == "android" {
+		t.Fatalf("PlatformOS() after reset = %q, want runtime.GOOS", got)
+	}
+
+	SetHWIDProvider(func() string { return "android-serial:TEST1234" })
+	if got := resolveRawMachineID(); got != "android-serial:TEST1234" {
+		t.Fatalf("resolveRawMachineID() = %q, want android-serial:TEST1234", got)
+	}
+	h := computeHWID(resolveRawMachineID())
+	if len(h) != 64 || strings.Contains(h, "TEST1234") {
+		t.Fatalf("unexpected hashed HWID: %q", h)
+	}
+}

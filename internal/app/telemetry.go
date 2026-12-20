@@ -236,7 +236,7 @@ func (t *Telemetry) Record(cfg *config.Config, snap *guard.Snapshot, severity, e
 	ev := TelemetryEvent{
 		HWID:              HWID(),
 		Device:            Mask(deviceName()),
-		OS:                runtime.GOOS,
+		OS:                PlatformOS(),
 		Arch:              runtime.GOARCH,
 		Version:           t.version,
 		Apps:              protectedAppNames(cfg),

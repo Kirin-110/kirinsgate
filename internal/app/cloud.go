@@ -21,12 +21,34 @@ import (
 )
 
 var (
-	cloudURLMu sync.RWMutex
-	cloudURL   = config.DefaultInfra().EffectiveCloudURL()
+	cloudURLMu   sync.RWMutex
+	cloudURL     = config.DefaultInfra().EffectiveCloudURL()
+	platformOSMu sync.RWMutex
+	platformOS   string
 
 	errCloud         = errors.New("the Kirins;Gate cloud service didn't answer")
 	ErrCloudDisabled = errors.New("cloud_url is not configured in config.yaml (infra.domain or infra.cloud_url)")
 )
+
+// SetPlatformOS overrides the OS name reported to cloud endpoints and telemetry
+// (for example "android" when cross-compiled with GOOS=linux GOARCH=arm64).
+// Pass "" to restore the default runtime.GOOS value.
+func SetPlatformOS(osName string) {
+	platformOSMu.Lock()
+	platformOS = strings.ToLower(strings.TrimSpace(osName))
+	platformOSMu.Unlock()
+}
+
+// PlatformOS returns the active platform OS identifier (defaults to runtime.GOOS).
+func PlatformOS() string {
+	platformOSMu.RLock()
+	v := platformOS
+	platformOSMu.RUnlock()
+	if v != "" {
+		return v
+	}
+	return runtime.GOOS
+}
 
 // SetCloudURL updates the active self-hosted cloud API base URL at runtime.
 func SetCloudURL(u string) {
@@ -45,7 +67,7 @@ func GetCloudURL() string {
 func deviceName() string {
 	h, err := os.Hostname()
 	if err != nil || strings.TrimSpace(h) == "" {
-		return runtime.GOOS
+		return PlatformOS()
 	}
 	return strings.TrimSpace(h)
 }
@@ -101,7 +123,7 @@ func PingLoop(ctx context.Context, version string, enabled func() bool) {
 		last, _ := os.ReadFile(pingDayPath())
 		if GetCloudURL() != "" && enabled() && strings.TrimSpace(string(last)) != day {
 			c, cancel := context.WithTimeout(ctx, 20*time.Second)
-			if cloudCall(c, "POST", "/ping", "", map[string]string{"v": version, "os": runtime.GOOS}, nil) == nil {
+			if cloudCall(c, "POST", "/ping", "", map[string]string{"v": version, "os": PlatformOS()}, nil) == nil {
 				_ = os.WriteFile(pingDayPath(), []byte(day), 0o644)
 			}
 			cancel()
@@ -215,7 +237,7 @@ func (t *Telegram) Link(ctx context.Context) (string, error) {
 	}
 	if err := cloudCall(ctx, "POST", "/tg/link", secret, map[string]string{
 		"device": deviceName(),
-		"os":     runtime.GOOS,
+		"os":     PlatformOS(),
 	}, &r); err != nil {
 		return "", err
 	}
@@ -300,7 +322,7 @@ func (t *Telegram) Heartbeat(ctx context.Context, payload map[string]any) ([]Rem
 		return nil, nil
 	}
 	payload["device"] = deviceName()
-	payload["os"] = runtime.GOOS
+	payload["os"] = PlatformOS()
 	var resp struct {
 		Commands []RemoteCommand `json:"commands"`
 	}
