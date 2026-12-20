@@ -220,3 +220,48 @@ func TestSyncFirewallFromSnapshot(t *testing.T) {
 		t.Fatalf("IPv6Leak blocked = (%v, %v), want ([], [10201 10202])", v4, v6)
 	}
 }
+
+func TestFirewallBlockUIDNowIdempotentAndFiltersSystemUID(t *testing.T) {
+	runner := &mockCmdRunner{}
+	fw := NewFirewall(runner)
+	fw.ensured = true
+
+	// System/root UID (< 10000) is a complete no-op.
+	if err := fw.BlockUIDNow(0); err != nil {
+		t.Fatalf("BlockUIDNow(0): %v", err)
+	}
+	if err := fw.BlockUIDNow(1000); err != nil {
+		t.Fatalf("BlockUIDNow(1000): %v", err)
+	}
+	if got := runner.snapshot(); len(got) != 0 {
+		t.Fatalf("expected 0 commands for system UIDs, got %v", got)
+	}
+
+	// First BlockUIDNow(10201) blocks UID in both KG_OUT and KG_OUT6.
+	if err := fw.BlockUIDNow(10201); err != nil {
+		t.Fatalf("BlockUIDNow(10201): %v", err)
+	}
+	cmds := runner.snapshot()
+	if !slices.Contains(cmds, "iptables -w -A KG_OUT -m owner --uid-owner 10201 -j DROP") ||
+		!slices.Contains(cmds, "ip6tables -w -A KG_OUT6 -m owner --uid-owner 10201 -j DROP") {
+		t.Fatalf("expected v4+v6 DROP for 10201, got %v", cmds)
+	}
+
+	// Repeating BlockUIDNow(10201) is idempotent: ZERO extra iptables commands!
+	runner.reset()
+	if err := fw.BlockUIDNow(10201); err != nil {
+		t.Fatalf("BlockUIDNow(10201) repeat: %v", err)
+	}
+	if got := runner.snapshot(); len(got) != 0 {
+		t.Fatalf("expected 0 commands on repeat BlockUIDNow(10201), got %v", got)
+	}
+
+	// Adding a second UID preserves the first UID in both chains.
+	if err := fw.BlockUIDNow(10202); err != nil {
+		t.Fatalf("BlockUIDNow(10202): %v", err)
+	}
+	v4, v6 := fw.BlockedUIDs()
+	if !slices.Equal(v4, []int{10201, 10202}) || !slices.Equal(v6, []int{10201, 10202}) {
+		t.Fatalf("BlockedUIDs() = (%v, %v), want ([10201 10202], [10201 10202])", v4, v6)
+	}
+}

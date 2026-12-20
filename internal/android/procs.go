@@ -33,7 +33,10 @@ type Procs struct {
 	dirUIDFn     func(os.FileInfo) (int, bool)
 
 	mu         sync.Mutex
+	fw         *Firewall
 	canaryPID  int
+	sigstopped map[int]bool
+	pidUID     map[int]int
 	pkgCache   map[string]int
 	pkgCacheAt time.Time
 }
@@ -67,7 +70,19 @@ func NewProcsWithRoot(procRoot, packagesPath string, runner CmdRunner) *Procs {
 		selfPPID:     os.Getppid(),
 		signalFn:     sendOSSignal,
 		dirUIDFn:     dirUIDFn,
+		sigstopped:   map[int]bool{},
+		pidUID:       map[int]int{},
 	}
+}
+
+// SetFirewall attaches the per-UID iptables/ip6tables Firewall so Freeze() can
+// enforce kernel-level UID DROP during Suspect without sending SIGSTOP to foreground
+// Android UI apps (avoiding 5s InputDispatcher ANRs). If firewall blocking fails,
+// Freeze() falls back fail-closed to SIGSTOP.
+func (c *Procs) SetFirewall(fw *Firewall) {
+	c.mu.Lock()
+	c.fw = fw
+	c.mu.Unlock()
 }
 
 // SetCanaryPID explicitly registers the daemon's canary child PID so Freeze/Resume may
@@ -133,6 +148,7 @@ func (c *Procs) List() ([]procs.Proc, error) {
 	c.mu.Unlock()
 
 	out := make([]procs.Proc, 0, 64)
+	seenUIDs := make(map[int]int, 64)
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
@@ -194,6 +210,7 @@ func (c *Procs) List() ([]procs.Proc, error) {
 		if name == "" || IsBlockedSystemPackage(name) {
 			continue
 		}
+		seenUIDs[pid] = uid
 		out = append(out, procs.Proc{
 			PID:   pid,
 			PPID:  ppid,
@@ -203,6 +220,9 @@ func (c *Procs) List() ([]procs.Proc, error) {
 			Args:  fullArgs,
 		})
 	}
+	c.mu.Lock()
+	c.pidUID = seenUIDs
+	c.mu.Unlock()
 	return out, nil
 }
 
@@ -282,42 +302,47 @@ func readProcStat(dir string) (ppid int, start int64) {
 	return ppid, start
 }
 
-func (c *Procs) isAllowedTarget(p procs.Proc, allowCanary bool) bool {
+func (c *Procs) resolveTarget(p procs.Proc, allowCanary bool) (uid int, isCanary bool, allowed bool) {
 	if p.PID <= 1 || p.PID == c.selfPID || p.PID == c.selfPPID {
-		return false
+		return 0, false, false
 	}
 	dir := filepath.Join(c.procRoot, strconv.Itoa(p.PID))
 	uid, ppid, comm, ok := readProcStatus(dir)
 	if !ok {
-		return false
+		return 0, false, false
 	}
 	if p.Start != 0 {
 		_, curStart := readProcStat(dir)
 		if curStart != 0 && curStart != p.Start {
-			return false
+			return 0, false, false
 		}
 	}
 	basePkg, fullArgs := readProcCmdline(dir)
 	if uid < MinAppUID {
 		if !allowCanary {
-			return false
+			return uid, false, false
 		}
 		c.mu.Lock()
 		canaryPID := c.canaryPID
 		c.mu.Unlock()
 		if (canaryPID > 1 && p.PID == canaryPID) || (ppid == c.selfPID && strings.Contains(fullArgs, "--canary")) {
-			return true
+			return uid, true, true
 		}
-		return false
+		return uid, false, false
 	}
 	name := basePkg
 	if name == "" {
 		name = comm
 	}
 	if IsBlockedSystemPackage(name) {
-		return false
+		return uid, false, false
 	}
-	return true
+	return uid, false, true
+}
+
+func (c *Procs) isAllowedTarget(p procs.Proc, allowCanary bool) bool {
+	_, _, ok := c.resolveTarget(p, allowCanary)
+	return ok
 }
 
 func (c *Procs) verifySameStart(p procs.Proc) func() bool {
@@ -347,19 +372,63 @@ func (c *Procs) packageNameFor(p procs.Proc) string {
 	return ""
 }
 
-// Freeze suspends a target process via SIGSTOP after verifying UID >= 10000 (or canary)
-// and start time against PID reuse.
+// Freeze holds a target process during Suspect:
+//   - For the internal --canary process: always sends SIGSTOP so canary freeze verification works.
+//   - For Android user apps (UID >= 10000): prefers kernel-level per-UID iptables/ip6tables DROP
+//     via Firewall.BlockUIDNow(uid) so network traffic is cut immediately without triggering
+//     Android's 5s InputDispatcher ANR dialog. Falls back fail-closed to SIGSTOP if the firewall
+//     is unavailable or returns an error.
 func (c *Procs) Freeze(p procs.Proc) error {
-	if !c.isAllowedTarget(p, true) {
+	uid, isCanary, ok := c.resolveTarget(p, true)
+	if !ok {
 		return nil
 	}
-	return c.signalFn(p.PID, sigStop, c.verifySameStart(p))
+	if isCanary {
+		err := c.signalFn(p.PID, sigStop, c.verifySameStart(p))
+		if err == nil {
+			c.mu.Lock()
+			c.sigstopped[p.PID] = true
+			c.mu.Unlock()
+		}
+		return err
+	}
+
+	c.mu.Lock()
+	fw := c.fw
+	if uid < MinAppUID {
+		uid = c.pidUID[p.PID]
+	}
+	c.mu.Unlock()
+
+	if fw != nil && uid >= MinAppUID {
+		if err := fw.BlockUIDNow(uid); err == nil {
+			return nil
+		}
+	}
+
+	// Fail-closed fallback: firewall unavailable or failed -> SIGSTOP the process.
+	err := c.signalFn(p.PID, sigStop, c.verifySameStart(p))
+	if err == nil {
+		c.mu.Lock()
+		c.sigstopped[p.PID] = true
+		c.mu.Unlock()
+	}
+	return err
 }
 
-// Resume wakes a suspended process via SIGCONT after verifying UID >= 10000 (or canary)
-// and start time against PID reuse.
+// Resume wakes a process via SIGCONT only if it is the canary or was actually SIGSTOP'd.
+// Firewall-only held apps need no SIGCONT (KG_OUT/KG_OUT6 rules are cleared by SyncFirewallFromSnapshot).
 func (c *Procs) Resume(p procs.Proc) error {
-	if !c.isAllowedTarget(p, true) {
+	_, isCanary, ok := c.resolveTarget(p, true)
+	c.mu.Lock()
+	wasStopped := c.sigstopped[p.PID]
+	delete(c.sigstopped, p.PID)
+	c.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+	if !isCanary && !wasStopped {
 		return nil
 	}
 	return c.signalFn(p.PID, sigCont, c.verifySameStart(p))
@@ -372,6 +441,9 @@ func (c *Procs) Close(p procs.Proc) error {
 	if !c.isAllowedTarget(p, false) {
 		return nil
 	}
+	c.mu.Lock()
+	delete(c.sigstopped, p.PID)
+	c.mu.Unlock()
 	pkg := c.packageNameFor(p)
 	if pkg != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), amForceStopTimeout)
@@ -393,6 +465,9 @@ func (c *Procs) Kill(p procs.Proc) error {
 	if !c.isAllowedTarget(p, false) {
 		return nil
 	}
+	c.mu.Lock()
+	delete(c.sigstopped, p.PID)
+	c.mu.Unlock()
 	pkg := c.packageNameFor(p)
 	err := c.signalFn(p.PID, sigKill, c.verifySameStart(p))
 	if pkg != "" {

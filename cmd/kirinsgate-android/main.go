@@ -41,6 +41,7 @@ func main() {
 	}
 
 	app.SetPlatformOS("android")
+	app.SetProbeTimeout(8 * time.Second)
 	if model := detectAndroidModel(android.ExecRunner{}); model != "" {
 		app.SetDeviceName(model)
 	}
@@ -117,6 +118,7 @@ func runDaemon() error {
 	}()
 
 	procCtrl := android.NewProcs(runner)
+	procCtrl.SetFirewall(fw)
 	r := app.NewRunnerWithProcs(ctx, cfg, procCtrl)
 	r.EnableDaemonServices(version)
 	stats := app.LoadStats()

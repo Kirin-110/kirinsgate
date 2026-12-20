@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -122,7 +123,10 @@ func (f *Firewall) SyncBlockedUIDs(ctx context.Context, v4UIDs []int, v6UIDs []i
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.syncBlockedUIDsLocked(ctx, v4, v6)
+}
 
+func (f *Firewall) syncBlockedUIDsLocked(ctx context.Context, v4 []int, v6 []int) error {
 	if !f.ensured {
 		if err := f.ensureLocked(ctx); err != nil {
 			return err
@@ -144,6 +148,31 @@ func (f *Firewall) SyncBlockedUIDs(ctx context.Context, v4UIDs []int, v6UIDs []i
 		f.v6Synced = true
 	}
 	return nil
+}
+
+// BlockUIDNow synchronously ensures uid is blocked in both KG_OUT (IPv4) and KG_OUT6 (IPv6).
+// Returns nil immediately without invoking iptables when uid < MinAppUID or when uid is
+// already present in both active chains. Used by Android's firewall-first Suspect phase
+// to cut all network traffic immediately without sending SIGSTOP to foreground UI apps.
+func (f *Firewall) BlockUIDNow(uid int) error {
+	if uid < MinAppUID {
+		return nil
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.ensured && f.v4Synced && f.v6Synced &&
+		slices.Contains(f.lastV4, uid) && slices.Contains(f.lastV6, uid) {
+		return nil
+	}
+
+	nextV4 := sanitizeUIDs(append(append([]int(nil), f.lastV4...), uid))
+	nextV6 := sanitizeUIDs(append(append([]int(nil), f.lastV6...), uid))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return f.syncBlockedUIDsLocked(ctx, nextV4, nextV6)
 }
 
 func (f *Firewall) applyChain(ctx context.Context, bin, chain string, uids []int) error {

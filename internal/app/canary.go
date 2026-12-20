@@ -144,7 +144,7 @@ func RunCanaryChild(args []string) error {
 				if u == "" {
 					continue
 				}
-				ip, err := canaryFetchIP(ctx, u, 4*time.Second)
+				ip, err := canaryFetchIP(ctx, u, ProbeTimeout())
 				msg := CanaryMsg{
 					Type:    "probe",
 					TS:      time.Now().UnixMilli(),
@@ -674,9 +674,10 @@ func (m *CanaryManager) handleMsg(msg CanaryMsg) {
 			if m.geo == nil {
 				return ""
 			}
-			cctx, cancel := context.WithTimeout(m.ctx, 4*time.Second)
+			t := ProbeTimeout()
+			cctx, cancel := context.WithTimeout(m.ctx, t)
 			defer cancel()
-			return m.geo.Country(cctx, ip, 4*time.Second)
+			return m.geo.Country(cctx, ip, t)
 		}
 		m.mu.Lock()
 		finding := m.eval.OnProbe(now, msg, snap, lookup)

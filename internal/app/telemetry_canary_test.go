@@ -614,6 +614,19 @@ func TestPlatformOSAndHWIDProviderHooks(t *testing.T) {
 		t.Fatalf("deviceName() after reset = %q, want os.Hostname", got)
 	}
 
+	t.Cleanup(func() { SetProbeTimeout(0) })
+	if got := ProbeTimeout(); got != defaultHTTPTimeout {
+		t.Fatalf("default ProbeTimeout() = %v, want %v", got, defaultHTTPTimeout)
+	}
+	SetProbeTimeout(8 * time.Second)
+	if got := ProbeTimeout(); got != 8*time.Second {
+		t.Fatalf("ProbeTimeout() = %v, want 8s", got)
+	}
+	SetProbeTimeout(0)
+	if got := ProbeTimeout(); got != defaultHTTPTimeout {
+		t.Fatalf("ProbeTimeout() after reset = %v, want %v", got, defaultHTTPTimeout)
+	}
+
 	SetHWIDProvider(func() string { return "android-serial:TEST1234" })
 	if got := resolveRawMachineID(); got != "android-serial:TEST1234" {
 		t.Fatalf("resolveRawMachineID() = %q, want android-serial:TEST1234", got)

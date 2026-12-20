@@ -1,6 +1,7 @@
 package android
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -186,5 +187,92 @@ func TestAndroidProcsFastDirUIDSkipPreservesSelfAndCanary(t *testing.T) {
 	wantPIDs := []int{500, 501, 700}
 	if !slices.Equal(gotPIDs, wantPIDs) {
 		t.Fatalf("List PIDs = %v, want %v (must include self, canary, app; skip system)", gotPIDs, wantPIDs)
+	}
+}
+
+func TestAndroidProcsFirewallFirstFreezeAndFailClosedFallback(t *testing.T) {
+	procRoot := t.TempDir()
+	writeFakeProc(t, procRoot, 500, 100, 0, "kirinsgate-andr", "/bin/kirinsgate-android\x00daemon\x00", 20)
+	writeFakeProc(t, procRoot, 501, 500, 0, "kirinsgate-andr", "/bin/kirinsgate-android\x00--canary\x00", 25)
+	writeFakeProc(t, procRoot, 700, 200, 10202, "openai.chatgpt", "com.openai.chatgpt\x00", 4000)
+
+	fwFail := false
+	fwRunner := &mockCmdRunner{
+		fn: func(name string, args []string) ([]byte, error) {
+			if fwFail {
+				return []byte("iptables failed"), errors.New("exit status 1")
+			}
+			return nil, nil
+		},
+	}
+	fw := NewFirewall(fwRunner)
+	fw.ensured = true
+
+	ctrl := NewProcsWithRoot(procRoot, filepath.Join(t.TempDir(), "packages.list"), &mockCmdRunner{})
+	ctrl.selfPID = 500
+	ctrl.selfPPID = 100
+	ctrl.SetCanaryPID(501)
+	ctrl.SetFirewall(fw)
+
+	var signaled []string
+	ctrl.signalFn = func(pid int, sig procSignal, verifyFn func() bool) error {
+		if verifyFn != nil && !verifyFn() {
+			return nil
+		}
+		signaled = append(signaled, fmt.Sprintf("%d:%d", pid, sig))
+		return nil
+	}
+
+	appProc := procs.Proc{PID: 700, Start: 4000, Name: "com.openai.chatgpt"}
+	canaryProc := procs.Proc{PID: 501, Start: 25, Name: "/bin/kirinsgate-android"}
+
+	// 1. Healthy firewall: Freeze(appProc) blocks UID 10202 in iptables/ip6tables and sends ZERO SIGSTOP!
+	if err := ctrl.Freeze(appProc); err != nil {
+		t.Fatalf("Freeze(app) with healthy firewall: %v", err)
+	}
+	if len(signaled) != 0 {
+		t.Fatalf("expected NO SIGSTOP for foreground UI app when firewall succeeds, got %v", signaled)
+	}
+	v4, v6 := fw.BlockedUIDs()
+	if !slices.Equal(v4, []int{10202}) || !slices.Equal(v6, []int{10202}) {
+		t.Fatalf("expected UID 10202 blocked in v4+v6, got (%v, %v)", v4, v6)
+	}
+	// Resume(appProc) after firewall-only hold sends NO spurious SIGCONT.
+	if err := ctrl.Resume(appProc); err != nil {
+		t.Fatalf("Resume(app) firewall-only: %v", err)
+	}
+	if len(signaled) != 0 {
+		t.Fatalf("expected NO SIGCONT for firewall-only app, got %v", signaled)
+	}
+
+	// 2. Canary ALWAYS gets SIGSTOP on Freeze and SIGCONT on Resume (even with healthy firewall).
+	if err := ctrl.Freeze(canaryProc); err != nil {
+		t.Fatalf("Freeze(canary): %v", err)
+	}
+	if err := ctrl.Resume(canaryProc); err != nil {
+		t.Fatalf("Resume(canary): %v", err)
+	}
+	wantCanary := []string{fmt.Sprintf("501:%d", sigStop), fmt.Sprintf("501:%d", sigCont)}
+	if !slices.Equal(signaled, wantCanary) {
+		t.Fatalf("canary signals = %v, want %v", signaled, wantCanary)
+	}
+
+	// 3. Failing firewall: Freeze(appProc) MUST fail-closed to SIGSTOP, and Resume MUST send SIGCONT.
+	signaled = nil
+	fw.v4Synced = false
+	fw.v6Synced = false
+	fw.lastV4 = nil
+	fw.lastV6 = nil
+	fwFail = true
+
+	if err := ctrl.Freeze(appProc); err != nil {
+		t.Fatalf("Freeze(app) fail-closed fallback: %v", err)
+	}
+	if err := ctrl.Resume(appProc); err != nil {
+		t.Fatalf("Resume(app) after fallback SIGSTOP: %v", err)
+	}
+	wantFallback := []string{fmt.Sprintf("700:%d", sigStop), fmt.Sprintf("700:%d", sigCont)}
+	if !slices.Equal(signaled, wantFallback) {
+		t.Fatalf("fallback signals = %v, want %v", signaled, wantFallback)
 	}
 }

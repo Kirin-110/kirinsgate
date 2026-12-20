@@ -18,10 +18,35 @@ import (
 )
 
 const (
-	tick        = 500 * time.Millisecond
-	cfgPoll     = 2 * time.Second
-	httpTimeout = 4 * time.Second
+	tick               = 500 * time.Millisecond
+	cfgPoll            = 2 * time.Second
+	defaultHTTPTimeout = 4 * time.Second
 )
+
+var (
+	probeTimeoutMu sync.RWMutex
+	probeTimeout   = defaultHTTPTimeout
+)
+
+// SetProbeTimeout overrides the per-probe HTTP/DNS/Geo timeout (default 4s).
+// Used on Android mobile networks where VPN RTT can exceed 2s; pass <= 0 to restore default.
+func SetProbeTimeout(d time.Duration) {
+	probeTimeoutMu.Lock()
+	if d <= 0 {
+		probeTimeout = defaultHTTPTimeout
+	} else {
+		probeTimeout = d
+	}
+	probeTimeoutMu.Unlock()
+}
+
+// ProbeTimeout returns the active per-probe HTTP/DNS/Geo timeout (default 4s).
+func ProbeTimeout() time.Duration {
+	probeTimeoutMu.RLock()
+	d := probeTimeout
+	probeTimeoutMu.RUnlock()
+	return d
+}
 
 // Runner owns the guard and feeds it time, IP checks, sleep events, DNS flushes and config edits.
 type Runner struct {
@@ -199,6 +224,7 @@ func (r *Runner) observeGuard(snap guard.Snapshot, evs []guard.Event) {
 
 func (r *Runner) probe(c *config.Config) {
 	go func() {
+		timeout := ProbeTimeout()
 		SetCloudURL(c.Infra.EffectiveCloudURL())
 		r.geo.SetServices(c.Infra.EffectiveGeoServices())
 		var res guard.ProbeResult
@@ -210,14 +236,14 @@ func (r *Runner) probe(c *config.Config) {
 		go func() {
 			defer wg.Done()
 			var v4 netwatch.IPResult
-			v4, res.Err = netwatch.PublicIP(r.ctx, c.EffectiveIPServices(), httpTimeout, false, c.Need())
+			v4, res.Err = netwatch.PublicIP(r.ctx, c.EffectiveIPServices(), timeout, false, c.Need())
 			res.IP, res.Votes, res.Others = v4.IP, v4.Votes, v4.Others
 		}()
 		if c.CheckIPv6 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				v6, err6 = netwatch.PublicIP(r.ctx, c.EffectiveIPv6Services(), httpTimeout, true, 1)
+				v6, err6 = netwatch.PublicIP(r.ctx, c.EffectiveIPv6Services(), timeout, true, 1)
 			}()
 		}
 		wg.Add(1)
@@ -225,27 +251,27 @@ func (r *Runner) probe(c *config.Config) {
 			defer wg.Done()
 			res.NetID = netwatch.NetworkID()
 			if c.DNSCheck != "off" {
-				ctx, cancel := context.WithTimeout(r.ctx, httpTimeout)
+				ctx, cancel := context.WithTimeout(r.ctx, timeout)
 				res.DNS = netwatch.DNSResolverHost(ctx, c.Infra.EffectiveDNSHost())
 				cancel()
 			}
 		}()
 		wg.Wait()
 		if res.Err == nil {
-			res.Country = r.geo.Country(r.ctx, res.IP, httpTimeout)
+			res.Country = r.geo.Country(r.ctx, res.IP, timeout)
 			if len(res.Others) > 0 {
 				res.OtherCountries = make(map[string]string, len(res.Others))
 				for _, oip := range res.Others {
-					res.OtherCountries[oip] = r.geo.Country(r.ctx, oip, httpTimeout)
+					res.OtherCountries[oip] = r.geo.Country(r.ctx, oip, timeout)
 				}
 			}
 		}
 		if res.DNS != "" {
-			res.DNSCountry = r.geo.Country(r.ctx, res.DNS, httpTimeout)
+			res.DNSCountry = r.geo.Country(r.ctx, res.DNS, timeout)
 		}
 		if err6 == nil {
 			res.IP6 = v6.IP
-			res.Country6 = r.geo.Country(r.ctx, v6.IP, httpTimeout)
+			res.Country6 = r.geo.Country(r.ctx, v6.IP, timeout)
 		}
 		select {
 		case r.results <- res:
