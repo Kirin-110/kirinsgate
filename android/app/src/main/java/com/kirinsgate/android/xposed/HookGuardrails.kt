@@ -43,7 +43,12 @@ object HookGuardrails {
         "p2p",
         "seth",
         "v4-rmnet",
-        "clat"
+        "clat",
+        "tun",
+        "wg",
+        "ppp",
+        "ipsec",
+        "xfrm"
     )
 
     fun isSelfPackage(packageName: String?): Boolean =
@@ -115,6 +120,58 @@ object HookGuardrails {
             sb.append(String.format(Locale.US, "%02x", digest[i].toInt() and 0xff))
         }
         return sb.toString()
+    }
+
+    const val WEBVIEW_TZ_SHIM_MARKER = "/*kg_tz*/"
+
+    /**
+     * Computes JS `Date.prototype.getTimezoneOffset()` minutes for [tzId] at [atMs]
+     * (note: JS offset sign is inverted vs UTC offset — e.g. Asia/Singapore UTC+8 is -480).
+     */
+    fun jsTimezoneOffsetMinutes(tzId: String, atMs: Long = System.currentTimeMillis()): Int {
+        val tz = java.util.TimeZone.getTimeZone(tzId)
+        return -(tz.getOffset(atMs) / 60_000)
+    }
+
+    /**
+     * Builds an idempotent JS IIFE shim prefixed with `/*kg_tz*/` that aligns
+     * `Intl.DateTimeFormat` and `Date.prototype.getTimezoneOffset()` inside WebView
+     * renderers (including sandboxed Android 16 renderers) with the active VPN timezone.
+     */
+    fun buildWebViewTimezoneShim(tzId: String, jsOffsetMinutes: Int): String {
+        val safeTz = tzId.trim().filter { ch ->
+            ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '/' || ch == '_' || ch == '-' || ch == '+'
+        }
+        if (safeTz.isEmpty()) return ""
+        return "$WEBVIEW_TZ_SHIM_MARKER(function(){" +
+            "var t=\"$safeTz\",o=$jsOffsetMinutes;" +
+            "if(window.__kgTzId===t&&window.__kgTzOffset===o)return;" +
+            "window.__kgTzId=t;window.__kgTzOffset=o;" +
+            "if(window.__kgTzPatched)return;window.__kgTzPatched=true;" +
+            "try{" +
+            "var OrigDTF=Intl.DateTimeFormat;" +
+            "var origResolved=OrigDTF.prototype.resolvedOptions;" +
+            "function PatchedDTF(locales,opts){" +
+            "var hasExplicit=opts&&opts.timeZone!=null;" +
+            "var nextOpts=opts?Object.assign({},opts):{};" +
+            "if(!hasExplicit){nextOpts.timeZone=window.__kgTzId;}" +
+            "var inst=new OrigDTF(locales,nextOpts);" +
+            "if(!hasExplicit){inst.__kgForcedTz=true;}" +
+            "return inst;" +
+            "}" +
+            "PatchedDTF.prototype=OrigDTF.prototype;" +
+            "PatchedDTF.supportedLocalesOf=OrigDTF.supportedLocalesOf;" +
+            "OrigDTF.prototype.resolvedOptions=function(){" +
+            "var r=origResolved.call(this);" +
+            "if(this&&this.__kgForcedTz&&window.__kgTzId){r.timeZone=window.__kgTzId;}" +
+            "return r;" +
+            "};" +
+            "Intl.DateTimeFormat=PatchedDTF;" +
+            "}catch(e){}" +
+            "try{" +
+            "Date.prototype.getTimezoneOffset=function(){return window.__kgTzOffset;};" +
+            "}catch(e){}" +
+            "})();"
     }
 
     fun parseLocale(localeStr: String): Locale {
