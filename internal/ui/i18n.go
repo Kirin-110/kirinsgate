@@ -19,64 +19,69 @@ var Lang = "ru"
 
 var msgs = map[string]map[string]string{
 	"ru": {
-		"starting":            "Проверяю IP…",
-		"ok":                  "Защита включена",
-		"netchanged":          "Сеть изменилась, проверяю IP…",
-		"frozen.ip":           "IP не разрешён: заморожено, закрою через %s",
-		"frozen.offline":      "Нет интернета: заморожено, закрою через %s",
-		"blocked.ip":          "Заблокировано: IP не разрешён",
-		"blocked.offline":     "Заблокировано: нет интернета",
-		"frozen.v6":           "IPv6 идёт мимо VPN: заморожено, закрою через %s",
-		"frozen.unconf":       "IP не подтверждён: заморожено, закрою через %s",
-		"blocked.v6":          "Заблокировано: IPv6 идёт мимо VPN",
-		"blocked.unconf":      "Заблокировано: IP не подтверждён",
-		"now6":                "IPv6: %s",
-		"others":              "Другие сервисы видят: %s",
-		"reason.v6":           "IPv6 мимо VPN",
-		"reason.unconf":       "IP не подтверждён",
-		"ev.frozen.v6.b":      "IPv4 через VPN, но IPv6 %s идёт напрямую. Если не исправится за %s, закрою.",
-		"ev.frozen.unconf.b":  "Сервисы называют разные адреса (%s), похоже на утечку. Если не прояснится за %s, закрою.",
-		"ev.blocked.v6.b":     "IPv6 %s идёт мимо VPN. Включите IPv6 в VPN или отключите его в системе.",
-		"ev.blocked.unconf.b": "Не удалось подтвердить IP: сервисы называют разные адреса (%s).",
-		"paused.until":        "Пауза до %s",
-		"paused.forever":      "Пауза до перезапуска Kirins;Gate",
-		"now":                 "Сейчас: %s",
-		"now.offline":         "Сейчас: нет интернета",
-		"now.unknown":         "Сейчас: проверяю…",
-		"allowed.summary":     "Разрешено: %s",
-		"allowed.none":        "ничего",
-		"n.ips":               "%d IP",
-		"n.countries":         "страны %s",
-		"allow.ip":            "Разрешить этот IP (%s)",
-		"allow.country":       "Разрешить всю страну: %s",
-		"check":               "Проверить IP сейчас",
-		"pause":               "Пауза",
-		"pause.15m":           "На 15 минут",
-		"pause.1h":            "На 1 час",
-		"pause.forever":       "До перезапуска",
-		"unpause":             "Снять паузу",
-		"apps":                "Защищаемые приложения",
-		"apps.running":        "Защищаемые приложения (запущено: %s)",
-		"apps.custom":         "%s (свои, в настройках)",
-		"apps.edit":           "Добавить своё приложение…",
-		"history":             "История",
-		"history.empty":       "Пока ничего не случилось",
-		"settings":            "Настройки…",
-		"log":                 "Открыть журнал",
-		"autostart":           "Запускать при входе в систему",
-		"menubar":             "Показывать рядом со значком",
-		"menubar.ip":          "Страну и IP",
-		"menubar.country":     "Только страну",
-		"menubar.icon":        "Ничего (для созвонов)",
-		"about":               "Kirins;Gate %s на GitHub",
-		"studio":              "Kirins;Gate · Open Source (GPL-3.0)",
-		"quit":                "Выйти (защита выключится)",
-		"tip.ok":              "Kirins;Gate: защита включена",
-		"tip.frozen":          "Kirins;Gate: приложения заморожены",
-		"tip.blocked":         "Kirins;Gate: заблокировано",
-		"tip.paused":          "Kirins;Gate: пауза",
-		"sec":                 "%d с",
-		"min":                 "%d мин",
+		"starting":                "Проверяю IP…",
+		"ok":                      "Защита включена",
+		"netchanged":              "Сеть изменилась, проверяю IP…",
+		"frozen.ip":               "IP не разрешён: заморожено, закрою через %s",
+		"frozen.offline":          "Нет интернета: заморожено, закрою через %s",
+		"blocked.ip":              "Заблокировано: IP не разрешён",
+		"blocked.offline":         "Заблокировано: нет интернета",
+		"frozen.v6":               "IPv6 идёт мимо VPN: заморожено, закрою через %s",
+		"frozen.unconf.conflict":  "IP не подтверждён (разные адреса): заморожено, закрою через %s",
+		"frozen.unconf.few":       "IP не подтверждён (мало ответов): заморожено, закрою через %s",
+		"blocked.v6":              "Заблокировано: IPv6 идёт мимо VPN",
+		"blocked.unconf.conflict": "Заблокировано: IP не подтверждён (разные адреса)",
+		"blocked.unconf.few":      "Заблокировано: IP не подтверждён (мало ответов)",
+		"now6":                    "IPv6: %s",
+		"others":                  "Другие сервисы видят: %s",
+		"reason.v6":               "IPv6 мимо VPN",
+		"reason.unconf.conflict":  "IP не подтверждён (разные адреса)",
+		"reason.unconf.few":       "IP не подтверждён (мало ответов)",
+		"ev.frozen.v6.b":          "IPv4 через VPN, но IPv6 %s идёт напрямую. Если не исправится за %s, закрою.",
+		"ev.frozen.unconf.b":      "Сервисы называют разные адреса (%s), похоже на утечку. Если не прояснится за %s, закрою.",
+		"ev.frozen.unconf.few.b":  "IP не подтверждён (мало ответов от сервисов). Если не прояснится за %s, закрою.",
+		"ev.blocked.v6.b":         "IPv6 %s идёт мимо VPN. Включите IPv6 в VPN или отключите его в системе.",
+		"ev.blocked.unconf.b":     "Не удалось подтвердить IP: сервисы называют разные адреса (%s).",
+		"ev.blocked.unconf.few.b": "Не удалось подтвердить IP: слишком мало ответов от сервисов проверки.",
+		"paused.until":            "Пауза до %s",
+		"paused.forever":          "Пауза до перезапуска Kirins;Gate",
+		"now":                     "Сейчас: %s",
+		"now.offline":             "Сейчас: нет интернета",
+		"now.unknown":             "Сейчас: проверяю…",
+		"allowed.summary":         "Разрешено: %s",
+		"allowed.none":            "ничего",
+		"n.ips":                   "%d IP",
+		"n.countries":             "страны %s",
+		"allow.ip":                "Разрешить этот IP (%s)",
+		"allow.country":           "Разрешить всю страну: %s",
+		"check":                   "Проверить IP сейчас",
+		"pause":                   "Пауза",
+		"pause.15m":               "На 15 минут",
+		"pause.1h":                "На 1 час",
+		"pause.forever":           "До перезапуска",
+		"unpause":                 "Снять паузу",
+		"apps":                    "Защищаемые приложения",
+		"apps.running":            "Защищаемые приложения (запущено: %s)",
+		"apps.custom":             "%s (свои, в настройках)",
+		"apps.edit":               "Добавить своё приложение…",
+		"history":                 "История",
+		"history.empty":           "Пока ничего не случилось",
+		"settings":                "Настройки…",
+		"log":                     "Открыть журнал",
+		"autostart":               "Запускать при входе в систему",
+		"menubar":                 "Показывать рядом со значком",
+		"menubar.ip":              "Страну и IP",
+		"menubar.country":         "Только страну",
+		"menubar.icon":            "Ничего (для созвонов)",
+		"about":                   "Kirins;Gate %s на GitHub",
+		"studio":                  "Kirins;Gate · Open Source (GPL-3.0)",
+		"quit":                    "Выйти (защита выключится)",
+		"tip.ok":                  "Kirins;Gate: защита включена",
+		"tip.frozen":              "Kirins;Gate: приложения заморожены",
+		"tip.blocked":             "Kirins;Gate: заблокировано",
+		"tip.paused":              "Kirins;Gate: пауза",
+		"sec":                     "%d с",
+		"min":                     "%d мин",
 
 		"ev.autoallowed":    "Разрешён текущий IP %s",
 		"ev.autoallowed.t":  "Kirins;Gate запущен",
@@ -146,64 +151,69 @@ var msgs = map[string]map[string]string{
 		"already.b":         "Значок в строке меню (на Windows - у часов, может прятаться под стрелкой ^).",
 	},
 	"en": {
-		"starting":            "Checking IP…",
-		"ok":                  "Protection is on",
-		"netchanged":          "Network changed, checking IP…",
-		"frozen.ip":           "IP not allowed: frozen, closing in %s",
-		"frozen.offline":      "No internet: frozen, closing in %s",
-		"blocked.ip":          "Blocked: IP not allowed",
-		"blocked.offline":     "Blocked: no internet",
-		"frozen.v6":           "IPv6 bypasses the VPN: frozen, closing in %s",
-		"frozen.unconf":       "IP not confirmed: frozen, closing in %s",
-		"blocked.v6":          "Blocked: IPv6 bypasses the VPN",
-		"blocked.unconf":      "Blocked: IP not confirmed",
-		"now6":                "IPv6: %s",
-		"others":              "Other services see: %s",
-		"reason.v6":           "IPv6 bypasses the VPN",
-		"reason.unconf":       "IP not confirmed",
-		"ev.frozen.v6.b":      "IPv4 goes through the VPN, but IPv6 %s goes direct. If it isn't fixed within %s, I'll close it.",
-		"ev.frozen.unconf.b":  "Services report different addresses (%s), which looks like a leak. If it doesn't clear up within %s, I'll close it.",
-		"ev.blocked.v6.b":     "IPv6 %s bypasses the VPN. Enable IPv6 in your VPN or turn it off in the system.",
-		"ev.blocked.unconf.b": "Couldn't confirm the IP: services report different addresses (%s).",
-		"paused.until":        "Paused until %s",
-		"paused.forever":      "Paused until Kirins;Gate restarts",
-		"now":                 "Now: %s",
-		"now.offline":         "Now: no internet",
-		"now.unknown":         "Now: checking…",
-		"allowed.summary":     "Allowed: %s",
-		"allowed.none":        "nothing",
-		"n.ips":               "%d IP",
-		"n.countries":         "countries %s",
-		"allow.ip":            "Allow this IP (%s)",
-		"allow.country":       "Allow the whole country: %s",
-		"check":               "Check IP now",
-		"pause":               "Pause",
-		"pause.15m":           "For 15 minutes",
-		"pause.1h":            "For 1 hour",
-		"pause.forever":       "Until restart",
-		"unpause":             "Resume protection",
-		"apps":                "Protected apps",
-		"apps.running":        "Protected apps (running: %s)",
-		"apps.custom":         "%s (custom, in settings)",
-		"apps.edit":           "Add your own app…",
-		"history":             "History",
-		"history.empty":       "Nothing has happened yet",
-		"settings":            "Settings…",
-		"log":                 "Open log",
-		"autostart":           "Start at login",
-		"menubar":             "Show next to the icon",
-		"menubar.ip":          "Country and IP",
-		"menubar.country":     "Country only",
-		"menubar.icon":        "Nothing (for screen sharing)",
-		"about":               "Kirins;Gate %s on GitHub",
-		"studio":              "Kirins;Gate · Open Source (GPL-3.0)",
-		"quit":                "Quit (turns protection off)",
-		"tip.ok":              "Kirins;Gate: protection is on",
-		"tip.frozen":          "Kirins;Gate: apps frozen",
-		"tip.blocked":         "Kirins;Gate: blocked",
-		"tip.paused":          "Kirins;Gate: paused",
-		"sec":                 "%ds",
-		"min":                 "%d min",
+		"starting":                "Checking IP…",
+		"ok":                      "Protection is on",
+		"netchanged":              "Network changed, checking IP…",
+		"frozen.ip":               "IP not allowed: frozen, closing in %s",
+		"frozen.offline":          "No internet: frozen, closing in %s",
+		"blocked.ip":              "Blocked: IP not allowed",
+		"blocked.offline":         "Blocked: no internet",
+		"frozen.v6":               "IPv6 bypasses the VPN: frozen, closing in %s",
+		"frozen.unconf.conflict":  "IP unconfirmed (conflicting addresses): frozen, closing in %s",
+		"frozen.unconf.few":       "IP unconfirmed (too few replies): frozen, closing in %s",
+		"blocked.v6":              "Blocked: IPv6 bypasses the VPN",
+		"blocked.unconf.conflict": "Blocked: IP unconfirmed (conflicting addresses)",
+		"blocked.unconf.few":      "Blocked: IP unconfirmed (too few replies)",
+		"now6":                    "IPv6: %s",
+		"others":                  "Other services see: %s",
+		"reason.v6":               "IPv6 bypasses the VPN",
+		"reason.unconf.conflict":  "IP unconfirmed (conflicting addresses)",
+		"reason.unconf.few":       "IP unconfirmed (too few replies)",
+		"ev.frozen.v6.b":          "IPv4 goes through the VPN, but IPv6 %s goes direct. If it isn't fixed within %s, I'll close it.",
+		"ev.frozen.unconf.b":      "Services report different addresses (%s), which looks like a leak. If it doesn't clear up within %s, I'll close it.",
+		"ev.frozen.unconf.few.b":  "IP unconfirmed (too few replies from check services). If it doesn't clear up within %s, I'll close it.",
+		"ev.blocked.v6.b":         "IPv6 %s bypasses the VPN. Enable IPv6 in your VPN or turn it off in the system.",
+		"ev.blocked.unconf.b":     "Couldn't confirm the IP: services report different addresses (%s).",
+		"ev.blocked.unconf.few.b": "Couldn't confirm the IP: too few replies from check services.",
+		"paused.until":            "Paused until %s",
+		"paused.forever":          "Paused until Kirins;Gate restarts",
+		"now":                     "Now: %s",
+		"now.offline":             "Now: no internet",
+		"now.unknown":             "Now: checking…",
+		"allowed.summary":         "Allowed: %s",
+		"allowed.none":            "nothing",
+		"n.ips":                   "%d IP",
+		"n.countries":             "countries %s",
+		"allow.ip":                "Allow this IP (%s)",
+		"allow.country":           "Allow the whole country: %s",
+		"check":                   "Check IP now",
+		"pause":                   "Pause",
+		"pause.15m":               "For 15 minutes",
+		"pause.1h":                "For 1 hour",
+		"pause.forever":           "Until restart",
+		"unpause":                 "Resume protection",
+		"apps":                    "Protected apps",
+		"apps.running":            "Protected apps (running: %s)",
+		"apps.custom":             "%s (custom, in settings)",
+		"apps.edit":               "Add your own app…",
+		"history":                 "History",
+		"history.empty":           "Nothing has happened yet",
+		"settings":                "Settings…",
+		"log":                     "Open log",
+		"autostart":               "Start at login",
+		"menubar":                 "Show next to the icon",
+		"menubar.ip":              "Country and IP",
+		"menubar.country":         "Country only",
+		"menubar.icon":            "Nothing (for screen sharing)",
+		"about":                   "Kirins;Gate %s on GitHub",
+		"studio":                  "Kirins;Gate · Open Source (GPL-3.0)",
+		"quit":                    "Quit (turns protection off)",
+		"tip.ok":                  "Kirins;Gate: protection is on",
+		"tip.frozen":              "Kirins;Gate: apps frozen",
+		"tip.blocked":             "Kirins;Gate: blocked",
+		"tip.paused":              "Kirins;Gate: paused",
+		"sec":                     "%ds",
+		"min":                     "%d min",
 
 		"ev.autoallowed":    "Allowed the current IP %s",
 		"ev.autoallowed.t":  "Kirins;Gate is running",
@@ -366,7 +376,10 @@ func StatusLine(s guard.Snapshot) string {
 		case guard.IPv6Leak:
 			return T("frozen.v6", Dur(s.GraceLeft))
 		case guard.Unconfirmed:
-			return T("frozen.unconf", Dur(s.GraceLeft))
+			if len(s.Others) > 0 {
+				return T("frozen.unconf.conflict", Dur(s.GraceLeft))
+			}
+			return T("frozen.unconf.few", Dur(s.GraceLeft))
 		case guard.DNSLeak:
 			return T("frozen.dns", Dur(s.GraceLeft))
 		}
@@ -378,7 +391,10 @@ func StatusLine(s guard.Snapshot) string {
 		case guard.IPv6Leak:
 			return T("blocked.v6")
 		case guard.Unconfirmed:
-			return T("blocked.unconf")
+			if len(s.Others) > 0 {
+				return T("blocked.unconf.conflict")
+			}
+			return T("blocked.unconf.few")
 		case guard.DNSLeak:
 			return T("blocked.dns")
 		}
@@ -387,7 +403,7 @@ func StatusLine(s guard.Snapshot) string {
 	return ""
 }
 
-func reasonText(r guard.Reason) string {
+func reasonText(r guard.Reason, others []string) string {
 	switch r {
 	case guard.Offline:
 		return T("reason.offline")
@@ -396,7 +412,10 @@ func reasonText(r guard.Reason) string {
 	case guard.IPv6Leak:
 		return T("reason.v6")
 	case guard.Unconfirmed:
-		return T("reason.unconf")
+		if len(others) > 0 {
+			return T("reason.unconf.conflict")
+		}
+		return T("reason.unconf.few")
 	case guard.DNSLeak:
 		return T("reason.dns")
 	}
@@ -419,7 +438,7 @@ func EventLine(e guard.Event) string {
 	case guard.EvOnline:
 		s = T("ev.online", ipc)
 	case guard.EvFrozen:
-		s = T("ev.frozen", reasonText(e.Reason), appsText(e.Apps))
+		s = T("ev.frozen", reasonText(e.Reason, e.Others), appsText(e.Apps))
 	case guard.EvResumed:
 		s = T("ev.resumed", appsText(e.Apps))
 	case guard.EvBlocked:
@@ -465,7 +484,10 @@ func Notification(e guard.Event) (title, body string, ok bool) {
 		case guard.IPv6Leak:
 			return T("ev.frozen.t", apps), T("ev.frozen.v6.b", IPWithCountry(e.IP6, e.Country6), Dur(e.Dur)), true
 		case guard.Unconfirmed:
-			return T("ev.frozen.t", apps), T("ev.frozen.unconf.b", seen(e), Dur(e.Dur)), true
+			if len(e.Others) > 0 {
+				return T("ev.frozen.t", apps), T("ev.frozen.unconf.b", seen(e), Dur(e.Dur)), true
+			}
+			return T("ev.frozen.t", apps), T("ev.frozen.unconf.few.b", Dur(e.Dur)), true
 		case guard.DNSLeak:
 			return T("ev.frozen.t", apps), T("ev.frozen.dns.b", IPWithCountry(e.DNS, e.DNSCountry), Dur(e.Dur)), true
 		}
@@ -479,7 +501,10 @@ func Notification(e guard.Event) (title, body string, ok bool) {
 		case guard.IPv6Leak:
 			return T("ev.blocked.t", apps), T("ev.blocked.v6.b", IPWithCountry(e.IP6, e.Country6)), true
 		case guard.Unconfirmed:
-			return T("ev.blocked.t", apps), T("ev.blocked.unconf.b", seen(e)), true
+			if len(e.Others) > 0 {
+				return T("ev.blocked.t", apps), T("ev.blocked.unconf.b", seen(e)), true
+			}
+			return T("ev.blocked.t", apps), T("ev.blocked.unconf.few.b"), true
 		case guard.DNSLeak:
 			return T("ev.blocked.t", apps), T("ev.blocked.dns.b", IPWithCountry(e.DNS, e.DNSCountry)), true
 		}

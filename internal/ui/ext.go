@@ -78,7 +78,7 @@ func (s *Server) extState(w http.ResponseWriter, _ *http.Request) {
 	pause := st == "frozen" || st == "blocked" || st == "starting"
 	why := ""
 	if pause {
-		why = reasonText(reason)
+		why = reasonText(reason, snap.Others)
 	}
 	var tz *tzcheck.Status
 	if snap.Config.CheckTimezone && snap.Country != "" {

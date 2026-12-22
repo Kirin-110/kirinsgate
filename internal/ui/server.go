@@ -291,7 +291,7 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 
 	writeJSON(w, map[string]any{
 		"lang": Lang, "goos": runtime.GOOS, "version": s.Version, "studioUrl": app.StudioURL, "extPort": s.extPort,
-		"status": panelStatus(snap), "statusText": StatusLine(snap), "reason": reasonKey(snap.Reason), "reasonText": reasonText(snap.Reason),
+		"status": panelStatus(snap), "statusText": StatusLine(snap), "reason": reasonKey(snap.Reason), "reasonText": reasonText(snap.Reason, snap.Others),
 		"graceLeft": int(snap.GraceLeft.Seconds()), "paused": snap.Paused(), "pausedUntil": pausedUntil,
 		"ip": snap.IP, "country": countryOf(snap.Country), "ip6": snap.IP6, "country6": countryOf(snap.Country6),
 		"others": snap.Others, "offline": snap.Offline, "allowedNow": snap.AllowedNow,
@@ -309,7 +309,7 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			"dns_blocked_countries":         nonNilStrings(cfg.DNSBlockedCountries),
 			"home_country":                  cfg.HomeCountry,
 			"default_dns_blocked_countries": config.DefaultDNSBlockedCountries,
-			"flush_dns_on_change": cfg.FlushDNSOnChange, "check_ai_routes": cfg.CheckAIRoutes,
+			"flush_dns_on_change":           cfg.FlushDNSOnChange, "check_ai_routes": cfg.CheckAIRoutes,
 			"check_timezone": cfg.CheckTimezone, "notifications": cfg.Notifications,
 			"menubar": cfg.MenuBar, "theme": cfg.Theme,
 			"update_check": cfg.UpdateCheck, "auto_update": cfg.AutoUpdate, "auto_update_hour": cfg.AutoUpdateHour,
@@ -321,11 +321,11 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			"config":              pubInfra,
 			"telemetry_token_set": cfg.Infra.TelemetryToken != "",
 			"effective_cloud":     cfg.Infra.EffectiveCloudURL(),
-			"effective_update": cfg.Infra.EffectiveUpdateURL(),
-			"effective_dns":    cfg.Infra.EffectiveDNSHost(),
-			"effective_stun":   cfg.Infra.EffectiveSTUNServers(),
-			"effective_ip":     cfg.EffectiveIPServices(),
-			"effective_ip6":    cfg.EffectiveIPv6Services(),
+			"effective_update":    cfg.Infra.EffectiveUpdateURL(),
+			"effective_dns":       cfg.Infra.EffectiveDNSHost(),
+			"effective_stun":      cfg.Infra.EffectiveSTUNServers(),
+			"effective_ip":        cfg.EffectiveIPServices(),
+			"effective_ip6":       cfg.EffectiveIPv6Services(),
 		},
 		"autostart":  app.AutostartEnabled(),
 		"stats":      map[string]any{"days": s.Stats.Last(14, now), "total": s.Stats.Total(), "session": snap.Counters},
@@ -804,7 +804,7 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 			"notifications": &c.Notifications, "update_check": &c.UpdateCheck,
 			"auto_update": &c.AutoUpdate, "remote_control": &c.RemoteControl,
 			"ip_reputation_watch": &c.IPReputationWatch,
-			"telemetry": &c.Telemetry, "canary": &c.Canary,
+			"telemetry":           &c.Telemetry, "canary": &c.Canary,
 		} {
 			if v, ok := m[k].(bool); ok {
 				*dst = v

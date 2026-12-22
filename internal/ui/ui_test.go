@@ -64,6 +64,71 @@ func TestStatusLine(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedReasonSplit(t *testing.T) {
+	t.Cleanup(func() { Lang = "ru" })
+	cfg := config.Default()
+
+	// RU: too few replies vs conflicting addresses
+	Lang = "ru"
+	snapFew := guard.Snapshot{Status: guard.Suspect, Reason: guard.Unconfirmed, GraceLeft: 15 * time.Second, Config: cfg}
+	snapConflict := guard.Snapshot{Status: guard.Suspect, Reason: guard.Unconfirmed, Others: []string{"95.24.1.1"}, GraceLeft: 15 * time.Second, Config: cfg}
+	if got := StatusLine(snapFew); got != "IP не подтверждён (мало ответов): заморожено, закрою через 15 с" {
+		t.Fatalf("ru few StatusLine = %q", got)
+	}
+	if got := StatusLine(snapConflict); got != "IP не подтверждён (разные адреса): заморожено, закрою через 15 с" {
+		t.Fatalf("ru conflict StatusLine = %q", got)
+	}
+	if got := reasonText(guard.Unconfirmed, nil); got != "IP не подтверждён (мало ответов)" {
+		t.Fatalf("ru few reasonText = %q", got)
+	}
+	if got := reasonText(guard.Unconfirmed, []string{"95.24.1.1"}); got != "IP не подтверждён (разные адреса)" {
+		t.Fatalf("ru conflict reasonText = %q", got)
+	}
+	evFew := guard.Event{At: time.Now(), Kind: guard.EvFrozen, Reason: guard.Unconfirmed, IP: "64.137.54.87", Apps: []string{"Claude"}, Dur: 20 * time.Second, Notify: true}
+	evConflict := guard.Event{At: time.Now(), Kind: guard.EvFrozen, Reason: guard.Unconfirmed, IP: "64.137.54.87", Others: []string{"95.24.1.1"}, Apps: []string{"Claude"}, Dur: 20 * time.Second, Notify: true}
+	if got := EventLine(evFew); !strings.Contains(got, "IP не подтверждён (мало ответов)") {
+		t.Fatalf("ru few EventLine = %q", got)
+	}
+	if got := EventLine(evConflict); !strings.Contains(got, "IP не подтверждён (разные адреса)") {
+		t.Fatalf("ru conflict EventLine = %q", got)
+	}
+	if _, body, ok := Notification(evFew); !ok || !strings.Contains(body, "мало ответов") {
+		t.Fatalf("ru few Notification = %q (%v)", body, ok)
+	}
+	if _, body, ok := Notification(evConflict); !ok || !strings.Contains(body, "разные адреса") {
+		t.Fatalf("ru conflict Notification = %q (%v)", body, ok)
+	}
+
+	// EN: too few replies vs conflicting addresses
+	Lang = "en"
+	if got := StatusLine(snapFew); got != "IP unconfirmed (too few replies): frozen, closing in 15s" {
+		t.Fatalf("en few StatusLine = %q", got)
+	}
+	if got := StatusLine(snapConflict); got != "IP unconfirmed (conflicting addresses): frozen, closing in 15s" {
+		t.Fatalf("en conflict StatusLine = %q", got)
+	}
+	if got := reasonText(guard.Unconfirmed, nil); got != "IP unconfirmed (too few replies)" {
+		t.Fatalf("en few reasonText = %q", got)
+	}
+	if got := reasonText(guard.Unconfirmed, []string{"95.24.1.1"}); got != "IP unconfirmed (conflicting addresses)" {
+		t.Fatalf("en conflict reasonText = %q", got)
+	}
+	snapBlockedFew := guard.Snapshot{Status: guard.Blocked, Reason: guard.Unconfirmed, Config: cfg}
+	snapBlockedConflict := guard.Snapshot{Status: guard.Blocked, Reason: guard.Unconfirmed, Others: []string{"95.24.1.1"}, Config: cfg}
+	if got := StatusLine(snapBlockedFew); got != "Blocked: IP unconfirmed (too few replies)" {
+		t.Fatalf("en few blocked StatusLine = %q", got)
+	}
+	if got := StatusLine(snapBlockedConflict); got != "Blocked: IP unconfirmed (conflicting addresses)" {
+		t.Fatalf("en conflict blocked StatusLine = %q", got)
+	}
+	if _, body, ok := Notification(evFew); !ok || !strings.Contains(body, "too few replies") {
+		t.Fatalf("en few Notification = %q (%v)", body, ok)
+	}
+	if _, body, ok := Notification(evConflict); !ok || !strings.Contains(body, "different addresses") {
+		t.Fatalf("en conflict Notification = %q (%v)", body, ok)
+	}
+}
+
 func TestICO(t *testing.T) {
 	ico := ICO(Badge(Green, "NL", 16), Badge(Red, "", 32))
 	var hdr [3]uint16

@@ -615,12 +615,15 @@ func TestPlatformOSAndHWIDProviderHooks(t *testing.T) {
 	}
 
 	t.Cleanup(func() { SetProbeTimeout(0) })
+	if defaultHTTPTimeout != 8*time.Second {
+		t.Fatalf("defaultHTTPTimeout = %v, want 8s", defaultHTTPTimeout)
+	}
 	if got := ProbeTimeout(); got != defaultHTTPTimeout {
 		t.Fatalf("default ProbeTimeout() = %v, want %v", got, defaultHTTPTimeout)
 	}
-	SetProbeTimeout(8 * time.Second)
-	if got := ProbeTimeout(); got != 8*time.Second {
-		t.Fatalf("ProbeTimeout() = %v, want 8s", got)
+	SetProbeTimeout(12 * time.Second)
+	if got := ProbeTimeout(); got != 12*time.Second {
+		t.Fatalf("ProbeTimeout() = %v, want 12s", got)
 	}
 	SetProbeTimeout(0)
 	if got := ProbeTimeout(); got != defaultHTTPTimeout {

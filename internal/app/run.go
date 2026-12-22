@@ -20,7 +20,7 @@ import (
 const (
 	tick               = 500 * time.Millisecond
 	cfgPoll            = 2 * time.Second
-	defaultHTTPTimeout = 4 * time.Second
+	defaultHTTPTimeout = 8 * time.Second
 )
 
 var (
@@ -28,8 +28,8 @@ var (
 	probeTimeout   = defaultHTTPTimeout
 )
 
-// SetProbeTimeout overrides the per-probe HTTP/DNS/Geo timeout (default 4s).
-// Used on Android mobile networks where VPN RTT can exceed 2s; pass <= 0 to restore default.
+// SetProbeTimeout overrides the per-probe HTTP/DNS/Geo timeout (default 8s).
+// Pass <= 0 to restore default.
 func SetProbeTimeout(d time.Duration) {
 	probeTimeoutMu.Lock()
 	if d <= 0 {
@@ -40,7 +40,7 @@ func SetProbeTimeout(d time.Duration) {
 	probeTimeoutMu.Unlock()
 }
 
-// ProbeTimeout returns the active per-probe HTTP/DNS/Geo timeout (default 4s).
+// ProbeTimeout returns the active per-probe HTTP/DNS/Geo timeout (default 8s).
 func ProbeTimeout() time.Duration {
 	probeTimeoutMu.RLock()
 	d := probeTimeout

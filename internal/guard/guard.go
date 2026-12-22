@@ -120,25 +120,26 @@ type Guard struct {
 	cfg    *config.Config
 	groups []*group
 
-	ip, country  string
-	ip6, cc6     string
-	votes        int
-	others       []string
-	otherCC      map[string]string
-	dns, dnsCC   string
-	netID        string
-	offline      bool
-	sleeping     bool
-	unhealthyAt  time.Time
-	known        bool // at least one check finished
-	lastFP       string
-	nextCheck    time.Time
-	probing      bool
-	probeStarted time.Time
-	pausedUntil  time.Time
-	recovered    bool
-	lastStep     time.Time
-	dnsWarned    string
+	ip, country   string
+	ip6, cc6      string
+	votes         int
+	others        []string
+	otherCC       map[string]string
+	dns, dnsCC    string
+	netID         string
+	offline       bool
+	sleeping      bool
+	unhealthyAt   time.Time
+	known         bool // at least one check finished
+	transientMiss int  // consecutive clean timeouts absorbed while calm OK
+	lastFP        string
+	nextCheck     time.Time
+	probing       bool
+	probeStarted  time.Time
+	pausedUntil   time.Time
+	recovered     bool
+	lastStep      time.Time
+	dnsWarned     string
 
 	counters  Counters
 	history   []Event
@@ -283,10 +284,14 @@ func (g *Guard) trusted() bool {
 //   - "strict": resolver country differs from VPN exit country (unless allowed)
 //   - "warn" / "block" (hybrid): resolver is in dns_blocked_countries or home_country (unless allowed)
 func (g *Guard) dnsLeak(a config.Allow) bool {
-	if g.dnsCC == "" || g.cfg.DNSCheck == "off" || g.trusted() {
+	return g.dnsLeakFor(a, g.country, g.dnsCC)
+}
+
+func (g *Guard) dnsLeakFor(a config.Allow, exitCountry, dnsCountry string) bool {
+	if dnsCountry == "" || g.cfg.DNSCheck == "off" || g.trusted() {
 		return false
 	}
-	dnsCC := config.NormalizeCountryCode(g.dnsCC)
+	dnsCC := config.NormalizeCountryCode(dnsCountry)
 	if dnsCC == "" {
 		return false
 	}
@@ -294,7 +299,7 @@ func (g *Guard) dnsLeak(a config.Allow) bool {
 		return false
 	}
 	if g.cfg.DNSCheck == "strict" {
-		exitCC := config.NormalizeCountryCode(g.country)
+		exitCC := config.NormalizeCountryCode(exitCountry)
 		return exitCC != "" && dnsCC != exitCC
 	}
 	if slices.Contains(g.cfg.DNSBlockedCountries, dnsCC) {
@@ -363,6 +368,7 @@ func (g *Guard) Step(now time.Time) {
 	g.lastStep = now
 
 	if fp := g.d.Fingerprint(); fp != g.lastFP {
+		g.transientMiss = 0
 		if g.lastFP != "" {
 			g.emit(now, Event{Kind: EvNetChanged})
 			if g.cfg.FreezeOnNetworkChange && !g.paused(now) {
@@ -379,6 +385,7 @@ func (g *Guard) Step(now time.Time) {
 
 	if !g.pausedUntil.IsZero() && !g.paused(now) {
 		g.pausedUntil = time.Time{}
+		g.transientMiss = 0
 		g.emit(now, Event{Kind: EvUnpaused})
 		g.nextCheck = now
 	}
@@ -401,12 +408,55 @@ func (g *Guard) Step(now time.Time) {
 	g.publish(now)
 }
 
+// canAbsorbTransient reports whether a single transient probe timeout while
+// calmly OK may trigger one immediate retry instead of freezing right away.
+// It NEVER absorbs any disallowed IP, conflicting Others, IPv6 leak, DNS leak,
+// network change, sleep/pause state, initial probe, or second consecutive miss.
+func (g *Guard) canAbsorbTransient(now time.Time, wasKnown, leftTrusted bool, r ProbeResult) bool {
+	if !wasKnown || leftTrusted || g.offline || g.sleeping || g.paused(now) || g.transientMiss > 0 || !g.allGroupsOK() {
+		return false
+	}
+	if g.trusted() {
+		return r.Err != nil
+	}
+	if r.Err != nil {
+		for _, gr := range g.groups {
+			a := g.allowFor(gr)
+			if g.cfg.CheckIPv6 && r.IP6 != "" && !a.Matches(r.IP6, r.Country6) {
+				return false
+			}
+			if g.cfg.DNSCheck == "block" && g.dnsLeakFor(a, r.Country, r.DNSCountry) {
+				return false
+			}
+		}
+		return true
+	}
+	if r.Votes >= g.cfg.Need() || len(r.Others) > 0 || r.IP == "" {
+		return false
+	}
+	for _, gr := range g.groups {
+		a := g.allowFor(gr)
+		if !a.Matches(r.IP, r.Country) {
+			return false
+		}
+		if g.cfg.CheckIPv6 && r.IP6 != "" && !a.Matches(r.IP6, r.Country6) {
+			return false
+		}
+		if g.cfg.DNSCheck == "block" && g.dnsLeakFor(a, r.Country, r.DNSCountry) {
+			return false
+		}
+	}
+	return true
+}
+
 // HandleProbe takes the result of an IP check started by StartProbe.
 func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer g.publish(now)
 	g.probing = false
+	wasKnown := g.known
+	wasTrusted := g.trusted()
 	g.known = true
 
 	if r.NetID != g.netID {
@@ -415,6 +465,21 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 			g.emit(now, Event{Kind: EvTrusted, Network: n.Name})
 		}
 	}
+
+	leftTrusted := wasTrusted && !g.trusted()
+	if g.canAbsorbTransient(now, wasKnown, leftTrusted, r) {
+		g.transientMiss = 1
+		g.nextCheck = now
+		if g.d.Logf != nil {
+			if r.Err != nil {
+				g.d.Logf("transient probe timeout while OK: retrying immediately")
+			} else {
+				g.d.Logf("transient unconfirmed probe (votes=%d/%d) while OK: retrying immediately", r.Votes, g.cfg.Need())
+			}
+		}
+		return
+	}
+	g.transientMiss = 0
 
 	if r.Err != nil {
 		if !g.offline {
@@ -863,6 +928,7 @@ func (g *Guard) save() {
 
 // apply swaps in an edited config and re-checks everything against it.
 func (g *Guard) apply(now time.Time, c *config.Config, save bool) {
+	g.transientMiss = 0
 	if resumed := g.setConfig(c); len(resumed) > 0 {
 		g.emit(now, Event{Kind: EvResumed, IP: g.ip, Country: g.country, Apps: procs.AppNames(resumed), Notify: true})
 	}
@@ -966,6 +1032,7 @@ func (g *Guard) Pause(now time.Time, d time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer g.publish(now)
+	g.transientMiss = 0
 	if d == Forever {
 		g.pausedUntil = now.AddDate(100, 0, 0)
 	} else {
@@ -984,6 +1051,7 @@ func (g *Guard) Unpause(now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer g.publish(now)
+	g.transientMiss = 0
 	if g.pausedUntil.IsZero() {
 		return
 	}
@@ -1018,6 +1086,7 @@ func (g *Guard) OnSleep(now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer g.publish(now)
+	g.transientMiss = 0
 	if !g.cfg.FreezeOnSleep || g.paused(now) {
 		return
 	}
@@ -1034,6 +1103,7 @@ func (g *Guard) OnWake(now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sleeping = false
+	g.transientMiss = 0
 	g.unhealthyAt = time.Time{}
 	g.nextCheck = now
 }

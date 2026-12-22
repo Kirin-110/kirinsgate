@@ -327,3 +327,40 @@ func TestServerDNSSettingsAndCalibration(t *testing.T) {
 		t.Fatalf("expected default blocked countries + AM after calibration, got %v", cfg.DNSBlockedCountries)
 	}
 }
+
+func TestServerUnconfirmedReasonText(t *testing.T) {
+	t.Cleanup(func() { Lang = "ru" })
+	Lang = "ru"
+	_, info, g := startServer(t)
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	if _, err := c.Get(info.URL + "?t=" + info.Token); err != nil {
+		t.Fatal(err)
+	}
+	getState := func() map[string]any {
+		r, err := c.Get(info.URL + "api/state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var st map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&st)
+		return st
+	}
+
+	// Conflicting addresses: immediate freeze with "разные адреса".
+	now := time.Now().Add(5 * time.Second)
+	g.HandleProbe(now, guard.ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Others: []string{"95.24.1.1"}})
+	st := getState()
+	if st["reason"] != "unconf" || st["reasonText"] != "IP не подтверждён (разные адреса)" {
+		t.Fatalf("conflict state: reason=%v reasonText=%v", st["reason"], st["reasonText"])
+	}
+
+	// Too few replies (Votes=1, no Others) while already Suspect: reasonText becomes "мало ответов".
+	g.HandleProbe(now.Add(time.Second), guard.ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1})
+	st = getState()
+	if st["reason"] != "unconf" || st["reasonText"] != "IP не подтверждён (мало ответов)" {
+		t.Fatalf("few-replies state: reason=%v reasonText=%v", st["reason"], st["reasonText"])
+	}
+}

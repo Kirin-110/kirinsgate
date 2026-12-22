@@ -225,9 +225,25 @@ func TestOffline(t *testing.T) {
 	h := newHarness(t, "64.137.54.87")
 	h.step(0)
 	h.probe("64.137.54.87", "NL")
+	h.want(OK)
+	// First transient timeout in calm OK schedules an immediate retry without freezing.
+	probesBefore := h.probes
 	h.step(time.Second)
 	h.offline()
+	h.want(OK)
+	if h.p.frozen[claude.PID] || h.had(EvOffline) {
+		t.Fatal("first transient timeout in calm OK must not freeze or emit EvOffline")
+	}
+	h.step(500 * time.Millisecond)
+	if h.probes != probesBefore+1 {
+		t.Fatalf("expected immediate retry probe after transient timeout, probes=%d want %d", h.probes, probesBefore+1)
+	}
+	// Second consecutive offline probe freezes immediately.
+	h.offline()
 	h.want(Suspect)
+	if !h.p.frozen[claude.PID] || !h.had(EvOffline) {
+		t.Fatal("second consecutive offline probe must freeze and emit EvOffline")
+	}
 	if s := h.g.Snapshot(h.now); s.Reason != Offline || !s.Offline {
 		t.Fatalf("snapshot %+v", s)
 	}
@@ -734,4 +750,221 @@ func TestAutoDetectHomeCountry(t *testing.T) {
 	if got := h.g.Snapshot(h.now).Config.HomeCountry; got != "KZ" {
 		t.Fatalf("existing HomeCountry must not be overwritten, got %q", got)
 	}
+}
+
+func TestTransientTimeoutRetryAndRecovery(t *testing.T) {
+	h := newHarness(t, "64.137.54.87")
+	h.step(0)
+	h.probe("64.137.54.87", "NL")
+	h.want(OK)
+	h.events = nil
+
+	// 1. Single ErrOffline in calm OK -> absorbed, immediate retry on next step, recovery without freeze.
+	probes := h.probes
+	h.step(5 * time.Second)
+	h.offline()
+	h.want(OK)
+	if h.p.frozen[claude.PID] || h.had(EvOffline) || h.had(EvFrozen) {
+		t.Fatalf("single transient ErrOffline must not freeze or emit offline/frozen, events=%+v", h.events)
+	}
+	h.step(500 * time.Millisecond)
+	if h.probes <= probes {
+		t.Fatal("expected immediate retry probe within 500ms")
+	}
+	h.probe("64.137.54.87", "NL")
+	h.want(OK)
+
+	// Because recovery reset transientMiss, a later single Votes < Need (allowed IP, no Others) is also absorbed once.
+	probes = h.probes
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1})
+	h.want(OK)
+	if h.p.frozen[claude.PID] || h.had(EvFrozen) {
+		t.Fatal("single transient Votes<Need with allowed IP and no Others must not freeze")
+	}
+	h.step(500 * time.Millisecond)
+	if h.probes <= probes {
+		t.Fatal("expected immediate retry probe after transient Votes<Need")
+	}
+	h.probe("64.137.54.87", "NL")
+	h.want(OK)
+
+	// 2. Two consecutive Votes < Need -> freezes on the 2nd with Unconfirmed.
+	h.step(5 * time.Second)
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1})
+	h.want(OK)
+	h.step(500 * time.Millisecond)
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1})
+	h.want(Suspect)
+	if !h.p.frozen[claude.PID] || h.g.Snapshot(h.now).Reason != Unconfirmed {
+		t.Fatalf("second consecutive Votes<Need must freeze with Unconfirmed, frozen=%v reason=%v",
+			h.p.frozen[claude.PID], h.g.Snapshot(h.now).Reason)
+	}
+}
+
+func TestTransientRetryStrictSafetyInvariants(t *testing.T) {
+	// 1. Disallowed IP (even with Votes=1) freezes IMMEDIATELY on 1st probe (0 retries).
+	t.Run("disallowed IP freezes immediately", func(t *testing.T) {
+		h := newHarness(t, "64.137.54.87")
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{IP: "95.24.1.1", Country: "RU", Votes: 1})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] || h.g.Snapshot(h.now).Reason != IPNotAllowed {
+			t.Fatalf("disallowed IP must freeze immediately, frozen=%v reason=%v",
+				h.p.frozen[claude.PID], h.g.Snapshot(h.now).Reason)
+		}
+	})
+
+	// 2. Conflicting Others (even with Votes=1) freezes IMMEDIATELY on 1st probe.
+	t.Run("conflicting Others freezes immediately", func(t *testing.T) {
+		h := newHarness(t, "64.137.54.87")
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1, Others: []string{"95.24.1.1"}})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] || h.g.Snapshot(h.now).Reason != Unconfirmed {
+			t.Fatalf("conflicting Others must freeze immediately, frozen=%v reason=%v",
+				h.p.frozen[claude.PID], h.g.Snapshot(h.now).Reason)
+		}
+	})
+
+	// 3. IPv6 leak freezes IMMEDIATELY on 1st probe (even when IPv4 has Votes=1 or ErrOffline).
+	t.Run("ipv6 leak freezes immediately", func(t *testing.T) {
+		h := newHarness(t)
+		h.g.cfg.Allow.Countries = []string{"NL"}
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1, IP6: "2a02:2698:1:2::5", Country6: "RU"})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] {
+			t.Fatal("IPv6 leak with Votes=1 must freeze immediately")
+		}
+		// Recover to OK, then test IPv6 leak alongside ErrOffline.
+		h.step(time.Second)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{Err: errors.New("offline"), IP6: "2a02:2698:1:2::5", Country6: "RU"})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] {
+			t.Fatal("IPv6 leak alongside ErrOffline must freeze immediately")
+		}
+	})
+
+	// 4. Blocking DNS leak freezes IMMEDIATELY on 1st probe (even with Votes=1 or ErrOffline).
+	t.Run("blocking DNS leak freezes immediately", func(t *testing.T) {
+		h := newHarness(t)
+		h.g.cfg.Allow.Countries = []string{"NL"}
+		h.g.cfg.DNSCheck = "block"
+		h.step(0)
+		h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, DNS: "1.1.1.1", DNSCountry: "NL"})
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 1, DNS: "95.24.0.53", DNSCountry: "RU"})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] {
+			t.Fatal("blocking DNS leak with Votes=1 must freeze immediately")
+		}
+		h.step(time.Second)
+		h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, DNS: "1.1.1.1", DNSCountry: "NL"})
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{Err: errors.New("offline"), DNS: "95.24.0.53", DNSCountry: "RU"})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] {
+			t.Fatal("blocking DNS leak alongside ErrOffline must freeze immediately")
+		}
+	})
+
+	// 5. Network change (Fingerprint changed) freezes via NetChanged; subsequent timeout is NOT absorbed.
+	t.Run("network change never absorbs timeout", func(t *testing.T) {
+		h := newHarness(t, "64.137.54.87")
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.fp = "en0=192.168.0.10"
+		h.step(500 * time.Millisecond)
+		h.want(Suspect)
+		if h.g.Snapshot(h.now).Reason != NetChanged {
+			t.Fatalf("expected NetChanged, got %v", h.g.Snapshot(h.now).Reason)
+		}
+		h.offline()
+		h.want(Suspect)
+		if s := h.g.Snapshot(h.now); s.Reason != Offline || !s.Offline {
+			t.Fatalf("timeout after NetChanged must become Offline immediately, got %+v", s)
+		}
+	})
+
+	// 6. Per-app rules: if ANY group rejects r.IP, freeze immediately even with Votes=1.
+	t.Run("per-app rule mismatch freezes immediately", func(t *testing.T) {
+		h := newHarness(t)
+		h.p.procs = append(h.p.procs, cursor)
+		c := h.g.cfg.Clone()
+		c.Allow.Countries = []string{"NL"}
+		c.Apps = []string{"claude", "cursor"}
+		c.AppRules = map[string]config.Allow{"cursor": {Countries: []string{"NL", "DE"}}}
+		h.g.SetConfig(h.now, c)
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+		h.step(5 * time.Second)
+		h.probeFull(ProbeResult{IP: "85.10.1.1", Country: "DE", Votes: 1})
+		h.want(Suspect)
+		if !h.p.frozen[claude.PID] {
+			t.Fatal("shared group must freeze immediately when DE is disallowed for it")
+		}
+	})
+
+	// 7. Reset paths: OnSleep/OnWake, Pause/Unpause, SetConfig clear transientMiss.
+	t.Run("state transitions reset transientMiss", func(t *testing.T) {
+		h := newHarness(t, "64.137.54.87")
+		h.step(0)
+		h.probe("64.137.54.87", "NL")
+		h.want(OK)
+
+		// Absorb one timeout -> transientMiss=1, then SetConfig resets it to 0.
+		h.offline()
+		if h.g.transientMiss != 1 {
+			t.Fatalf("expected transientMiss=1, got %d", h.g.transientMiss)
+		}
+		h.g.SetConfig(h.now, h.g.cfg.Clone())
+		if h.g.transientMiss != 0 {
+			t.Fatalf("SetConfig must reset transientMiss, got %d", h.g.transientMiss)
+		}
+
+		// Absorb one -> Pause resets it.
+		h.offline()
+		if h.g.transientMiss != 1 {
+			t.Fatalf("expected transientMiss=1, got %d", h.g.transientMiss)
+		}
+		h.g.Pause(h.now, 5*time.Minute)
+		if h.g.transientMiss != 0 {
+			t.Fatalf("Pause must reset transientMiss, got %d", h.g.transientMiss)
+		}
+		h.g.Unpause(h.now)
+		if h.g.transientMiss != 0 {
+			t.Fatalf("Unpause must keep transientMiss=0, got %d", h.g.transientMiss)
+		}
+
+		// Absorb one -> OnSleep & OnWake reset it.
+		h.offline()
+		if h.g.transientMiss != 1 {
+			t.Fatalf("expected transientMiss=1, got %d", h.g.transientMiss)
+		}
+		h.g.OnSleep(h.now)
+		if h.g.transientMiss != 0 {
+			t.Fatalf("OnSleep must reset transientMiss, got %d", h.g.transientMiss)
+		}
+		h.g.OnWake(h.now)
+		if h.g.transientMiss != 0 {
+			t.Fatalf("OnWake must keep transientMiss=0, got %d", h.g.transientMiss)
+		}
+	})
 }
