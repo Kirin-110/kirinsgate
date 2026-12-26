@@ -166,7 +166,7 @@ func TestGuardReportsProcErrors(t *testing.T) {
 	})
 	now := time.Now()
 	g.Step(now)
-	if len(got) == 0 || got[0] != "freeze:Claude" {
+	if len(got) == 0 || got[0] != "freeze:Claude Code" {
 		t.Fatalf("expected freeze error callback, got %v", got)
 	}
 	// Allow freeze to succeed, then fail resume on recovery.
@@ -174,7 +174,7 @@ func TestGuardReportsProcErrors(t *testing.T) {
 	g.Step(now.Add(time.Second))
 	fp.failResume = errors.New("resume failed")
 	g.HandleProbe(now.Add(2*time.Second), ProbeResult{IP: "91.197.3.10", Country: "LV", Votes: 2})
-	if len(got) < 2 || got[len(got)-1] != "resume:Claude" {
+	if len(got) < 2 || got[len(got)-1] != "resume:Claude Code" {
 		t.Fatalf("expected resume error callback, got %v", got)
 	}
 }

@@ -50,7 +50,7 @@ func TestFilter(t *testing.T) {
 	if len(got) != 2 || got[0].PID != 10 || got[1].PID != 11 || got[1].App != "Tool" {
 		t.Fatalf("Filter = %+v", got)
 	}
-	if names := AppNames(got); len(names) != 2 || names[0] != "Claude" {
+	if names := AppNames(got); len(names) != 2 || names[0] != "Claude Code" {
 		t.Fatalf("AppNames = %v", names)
 	}
 }
@@ -103,16 +103,60 @@ func TestCLIPresetsMatch(t *testing.T) {
 		return p
 	}
 
-	pos := []struct {
-		id  string
-		os  string
-		p   Proc
+	// Verify top CLI presets and their display names.
+	wantTop := []struct {
+		id, name string
 	}{
-		// Existing pure CLIs
-		{"copilot", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@github/copilot/cli.js"}},
+		{"claude", "Claude Code"},
+		{"codex", "Codex CLI"},
+		{"agy", "Antigravity CLI (agy)"},
+	}
+	var cliIDs []string
+	for _, p := range Presets {
+		if p.CLI {
+			cliIDs = append(cliIDs, p.ID)
+		}
+	}
+	for i, w := range wantTop {
+		pr := mustPreset(w.id)
+		if pr.Name != w.name {
+			t.Errorf("preset %q Name = %q, want %q", w.id, pr.Name, w.name)
+		}
+		if i >= len(cliIDs) || cliIDs[i] != w.id {
+			t.Errorf("CLI preset[%d] = %q, want %q", i, cliIDs[i], w.id)
+		}
+	}
+
+	// Removed non-geo-blocked presets must no longer exist.
+	for _, removed := range []string{"kimi", "qwen", "vibe", "goose", "openhands", "hermes", "plandex", "roocode", "llm", "mods", "sgpt", "aichat", "gh"} {
+		if _, ok := PresetByID(removed); ok {
+			t.Errorf("removed preset %q still present in Presets", removed)
+		}
+	}
+
+	pos := []struct {
+		id string
+		os string
+		p  Proc
+	}{
+		// Top AI Coding / Agent CLIs
+		{"claude", "linux", Proc{Name: "claude", Path: "/usr/local/bin/claude"}},
+		{"claude", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}},
+		{"claude", "darwin", Proc{Name: "Claude", Path: "/Applications/Claude.app/Contents/MacOS/Claude"}},
+		{"claude", "windows", Proc{Name: "claude.exe", Path: `C:\Users\u\AppData\Local\AnthropicClaude\app-1.0\claude.exe`}},
+		{"codex", "linux", Proc{Name: "codex"}},
+		{"codex", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@openai/codex/bin/codex.js"}},
+		{"codex", "darwin", Proc{Name: "Codex", Path: "/Applications/Codex.app/Contents/MacOS/Codex"}},
+		{"codex", "windows", Proc{Name: "codex.exe"}},
+		{"agy", "linux", Proc{Name: "agy", Path: "/usr/bin/agy"}},
+		{"agy", "darwin", Proc{Name: "agy", Path: "/usr/local/bin/agy"}},
+		{"agy", "windows", Proc{Name: "agy.exe"}},
 		{"gemini", "darwin", Proc{Name: "node", Args: "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js"}},
+		{"copilot", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@github/copilot/cli.js"}},
+		{"cursor-agent", "linux", Proc{Name: "cursor-agent"}},
+		{"cursor-agent", "linux", Proc{Name: "node", Path: "/home/u/.local/share/cursor-agent/versions/1.0/node", Args: "node /home/u/.local/share/cursor-agent/index.js"}},
+		{"cursor-agent", "windows", Proc{Name: "node.exe", Path: `C:\Users\u\AppData\Local\cursor-agent\node.exe`}},
 		{"opencode", "linux", Proc{Name: "opencode"}},
-		// New AI Coding / Agent CLIs
 		{"aider", "linux", Proc{Name: "aider"}},
 		{"aider", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/aider --model sonnet"}},
 		{"aider", "linux", Proc{Name: "uvx", Args: "uvx aider-chat"}},
@@ -121,52 +165,26 @@ func TestCLIPresetsMatch(t *testing.T) {
 		{"amp", "darwin", Proc{Name: "node", Args: "node /usr/local/lib/node_modules/@sourcegraph/amp/bin/amp.js"}},
 		{"pi", "linux", Proc{Name: "pi"}},
 		{"pi", "linux", Proc{Name: "node", Args: "node /home/u/.npm/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"}},
-		{"cursor-agent", "linux", Proc{Name: "cursor-agent"}},
-		{"cursor-agent", "linux", Proc{Name: "node", Path: "/home/u/.local/share/cursor-agent/versions/1.0/node", Args: "node /home/u/.local/share/cursor-agent/index.js"}},
-		{"cursor-agent", "windows", Proc{Name: "node.exe", Path: `C:\Users\u\AppData\Local\cursor-agent\node.exe`}},
 		{"cline", "linux", Proc{Name: "cline"}},
 		{"cline", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/cline/bin/cline.js"}},
 		{"kilo", "linux", Proc{Name: "kilocode"}},
 		{"kilo", "darwin", Proc{Name: "node", Args: "node /opt/homebrew/lib/node_modules/@kilocode/cli/bin.js"}},
-		{"qwen", "linux", Proc{Name: "qwen"}},
-		{"qwen", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@qwen-code/qwen-code/cli.js"}},
-		{"goose", "linux", Proc{Name: "goose"}},
-		{"goose", "darwin", Proc{Name: "python3", Args: "python3 /Users/u/.local/bin/goose session"}},
 		{"kiro", "linux", Proc{Name: "kiro-cli"}},
 		{"kiro", "darwin", Proc{Name: "qchat"}},
 		{"kiro", "windows", Proc{Name: "kiro.exe"}},
 		{"droid", "linux", Proc{Name: "droid"}},
 		{"droid", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@factory/cli/bin/droid.js"}},
-		{"kimi", "linux", Proc{Name: "kimi"}},
-		{"kimi", "linux", Proc{Name: "uvx", Args: "uvx kimi-cli"}},
-		{"vibe", "linux", Proc{Name: "vibe"}},
-		{"vibe", "linux", Proc{Name: "uvx", Args: "uvx mistral-vibe"}},
-		{"crush", "linux", Proc{Name: "crush"}},
 		{"auggie", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@augmentcode/auggie/cli.js"}},
-		{"openhands", "linux", Proc{Name: "openhands"}},
-		{"openhands", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/openhands"}},
-		{"hermes", "linux", Proc{Name: "hermes"}},
-		{"hermes", "linux", Proc{Name: "python3", Args: "python3 /home/u/.venv/bin/hermes-agent"}},
-		{"plandex", "linux", Proc{Name: "plandex"}},
-		{"roocode", "linux", Proc{Name: "roocode"}},
-		{"roocode", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@roocode/cli/index.js"}},
-		{"llm", "linux", Proc{Name: "llm"}},
-		{"llm", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/llm prompt hi"}},
-		{"mods", "linux", Proc{Name: "mods"}},
-		{"sgpt", "linux", Proc{Name: "sgpt"}},
-		{"sgpt", "linux", Proc{Name: "uvx", Args: "uvx shell-gpt"}},
-		{"aichat", "linux", Proc{Name: "aichat"}},
+		{"crush", "linux", Proc{Name: "crush"}},
 		// Cloud / Dev CLIs
-		{"gh", "linux", Proc{Name: "gh"}},
-		{"gh", "windows", Proc{Name: "gh.exe"}},
-		{"wrangler", "linux", Proc{Name: "node", Args: "node /home/u/proj/node_modules/.bin/wrangler dev"}},
-		{"vercel", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/vercel/dist/index.js"}},
-		{"supabase", "linux", Proc{Name: "supabase"}},
 		{"gcloud", "linux", Proc{Name: "python3", Args: "python3 /usr/lib/google-cloud-sdk/lib/gcloud.py auth login"}},
 		{"gcloud", "windows", Proc{Name: "gcloud.exe"}},
 		{"aws", "linux", Proc{Name: "aws"}},
 		{"aws", "linux", Proc{Name: "python3", Args: "python3 -m awscli s3 ls"}},
 		{"aws", "windows", Proc{Name: "aws.exe"}},
+		{"wrangler", "linux", Proc{Name: "node", Args: "node /home/u/proj/node_modules/.bin/wrangler dev"}},
+		{"vercel", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/vercel/dist/index.js"}},
+		{"supabase", "linux", Proc{Name: "supabase"}},
 	}
 	for _, tc := range pos {
 		pr := mustPreset(tc.id)
@@ -198,6 +216,9 @@ func TestCLIPresetsMatch(t *testing.T) {
 		{Name: "bash", Path: "/bin/bash"},
 		{Name: "curl", Path: "/usr/bin/curl"},
 		{Name: "chromium", Path: "/usr/bin/chromium"},
+		{Name: "antigravity", Path: "/usr/bin/antigravity"},
+		{Name: "magy", Path: "/usr/bin/magy"},
+		{Name: "magy.exe", Path: `C:\Tools\magy.exe`},
 	}
 	for _, pr := range Presets {
 		if !pr.CLI {
@@ -243,7 +264,7 @@ func TestFilterIncludesChildren(t *testing.T) {
 	var pids []int
 	for _, p := range got {
 		pids = append(pids, p.PID)
-		if p.App != "Claude" {
+		if p.App != "Claude Code" {
 			t.Errorf("pid %d labelled %q", p.PID, p.App)
 		}
 	}

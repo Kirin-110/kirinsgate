@@ -394,7 +394,7 @@ func TestServerExposesCLIPresets(t *testing.T) {
 	for _, a := range st.Apps {
 		byID[a.ID] = a
 	}
-	for _, id := range []string{"copilot", "gemini", "opencode", "aider", "amp", "pi", "cursor-agent", "qwen", "goose", "kiro", "droid", "kimi", "vibe", "crush", "hermes", "gh", "wrangler", "gcloud", "aws"} {
+	for _, id := range []string{"claude", "codex", "agy", "gemini", "copilot", "cursor-agent", "opencode", "aider", "amp", "pi", "cline", "kilo", "kiro", "droid", "auggie", "crush", "gcloud", "aws", "wrangler", "vercel", "supabase"} {
 		a, ok := byID[id]
 		if !ok {
 			t.Fatalf("missing CLI preset %q in /api/state", id)
@@ -403,8 +403,19 @@ func TestServerExposesCLIPresets(t *testing.T) {
 			t.Fatalf("preset %q: cli=%v browser=%v, want cli=true browser=false", id, a.CLI, a.Browser)
 		}
 	}
-	if a, ok := byID["claude"]; !ok || a.CLI || a.Browser {
-		t.Fatalf("claude preset unexpected flags: %+v (ok=%v)", a, ok)
+	if byID["claude"].Name != "Claude Code" || byID["codex"].Name != "Codex CLI" || byID["agy"].Name != "Antigravity CLI (agy)" {
+		t.Fatalf("unexpected top CLI preset names: claude=%q codex=%q agy=%q", byID["claude"].Name, byID["codex"].Name, byID["agy"].Name)
+	}
+	for _, removed := range []string{"kimi", "qwen", "vibe", "goose", "openhands", "hermes", "plandex", "roocode", "llm", "mods", "sgpt", "aichat", "gh"} {
+		if _, ok := byID[removed]; ok {
+			t.Fatalf("removed preset %q still exposed in /api/state", removed)
+		}
+	}
+	if a, ok := byID["chatgpt"]; !ok || a.CLI || a.Browser {
+		t.Fatalf("chatgpt preset unexpected flags: %+v (ok=%v)", a, ok)
+	}
+	if a, ok := byID["antigravity"]; !ok || a.CLI || a.Browser {
+		t.Fatalf("antigravity preset unexpected flags: %+v (ok=%v)", a, ok)
 	}
 	if a, ok := byID["chrome"]; !ok || a.CLI || !a.Browser {
 		t.Fatalf("chrome preset unexpected flags: %+v (ok=%v)", a, ok)
