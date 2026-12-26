@@ -364,3 +364,43 @@ func TestServerUnconfirmedReasonText(t *testing.T) {
 		t.Fatalf("few-replies state: reason=%v reasonText=%v", st["reason"], st["reasonText"])
 	}
 }
+
+func TestServerExposesCLIPresets(t *testing.T) {
+	_, info, _ := startServer(t)
+
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	if _, err := c.Get(info.URL + "?t=" + info.Token); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.Get(info.URL + "api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var st struct {
+		Apps []appJSON `json:"apps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]appJSON{}
+	for _, a := range st.Apps {
+		byID[a.ID] = a
+	}
+	for _, id := range []string{"copilot", "gemini", "opencode", "aider", "amp", "pi", "cursor-agent", "qwen", "goose", "kiro", "droid", "kimi", "vibe", "crush", "hermes", "gh", "wrangler", "gcloud", "aws"} {
+		a, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing CLI preset %q in /api/state", id)
+		}
+		if !a.CLI || a.Browser {
+			t.Fatalf("preset %q: cli=%v browser=%v, want cli=true browser=false", id, a.CLI, a.Browser)
+		}
+	}
+	if a, ok := byID["claude"]; !ok || a.CLI || a.Browser {
+		t.Fatalf("claude preset unexpected flags: %+v (ok=%v)", a, ok)
+	}
+	if a, ok := byID["chrome"]; !ok || a.CLI || !a.Browser {
+		t.Fatalf("chrome preset unexpected flags: %+v (ok=%v)", a, ok)
+	}
+}

@@ -57,15 +57,174 @@ func TestFilter(t *testing.T) {
 
 func TestPresetsComplete(t *testing.T) {
 	seen := map[string]bool{}
+	// Presets must stay grouped in order: desktop apps (0) -> CLI tools (1) -> browsers (2)
+	// so tray menu separators stay aligned.
+	group := 0
 	for _, p := range Presets {
 		if seen[p.ID] {
 			t.Errorf("duplicate preset %s", p.ID)
 		}
 		seen[p.ID] = true
-		for _, r := range []Rule{p.Windows, p.Linux} {
+		if p.CLI && p.Browser {
+			t.Errorf("preset %s has both CLI and Browser set", p.ID)
+		}
+		g := 0
+		if p.CLI {
+			g = 1
+		} else if p.Browser {
+			g = 2
+		}
+		if g < group {
+			t.Errorf("preset %s (group %d) breaks Apps -> CLI -> Browsers order (after group %d)", p.ID, g, group)
+		}
+		group = g
+		for _, osRule := range []struct {
+			os   string
+			rule Rule
+		}{{"darwin", p.Darwin}, {"windows", p.Windows}, {"linux", p.Linux}} {
+			r := osRule.rule
 			if len(r.Names)+len(r.Paths)+len(r.Args) == 0 {
-				t.Errorf("preset %s has an empty rule", p.ID)
+				t.Errorf("preset %s has an empty %s rule", p.ID, osRule.os)
 			}
+		}
+	}
+}
+
+func TestCLIPresetsMatch(t *testing.T) {
+	mustPreset := func(id string) Preset {
+		t.Helper()
+		p, ok := PresetByID(id)
+		if !ok {
+			t.Fatalf("missing preset %q", id)
+		}
+		if !p.CLI {
+			t.Fatalf("preset %q must have CLI=true", id)
+		}
+		return p
+	}
+
+	pos := []struct {
+		id  string
+		os  string
+		p   Proc
+	}{
+		// Existing pure CLIs
+		{"copilot", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@github/copilot/cli.js"}},
+		{"gemini", "darwin", Proc{Name: "node", Args: "node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js"}},
+		{"opencode", "linux", Proc{Name: "opencode"}},
+		// New AI Coding / Agent CLIs
+		{"aider", "linux", Proc{Name: "aider"}},
+		{"aider", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/aider --model sonnet"}},
+		{"aider", "linux", Proc{Name: "uvx", Args: "uvx aider-chat"}},
+		{"aider", "windows", Proc{Name: "aider.exe"}},
+		{"amp", "linux", Proc{Name: "amp"}},
+		{"amp", "darwin", Proc{Name: "node", Args: "node /usr/local/lib/node_modules/@sourcegraph/amp/bin/amp.js"}},
+		{"pi", "linux", Proc{Name: "pi"}},
+		{"pi", "linux", Proc{Name: "node", Args: "node /home/u/.npm/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"}},
+		{"cursor-agent", "linux", Proc{Name: "cursor-agent"}},
+		{"cursor-agent", "linux", Proc{Name: "node", Path: "/home/u/.local/share/cursor-agent/versions/1.0/node", Args: "node /home/u/.local/share/cursor-agent/index.js"}},
+		{"cursor-agent", "windows", Proc{Name: "node.exe", Path: `C:\Users\u\AppData\Local\cursor-agent\node.exe`}},
+		{"cline", "linux", Proc{Name: "cline"}},
+		{"cline", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/cline/bin/cline.js"}},
+		{"kilo", "linux", Proc{Name: "kilocode"}},
+		{"kilo", "darwin", Proc{Name: "node", Args: "node /opt/homebrew/lib/node_modules/@kilocode/cli/bin.js"}},
+		{"qwen", "linux", Proc{Name: "qwen"}},
+		{"qwen", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@qwen-code/qwen-code/cli.js"}},
+		{"goose", "linux", Proc{Name: "goose"}},
+		{"goose", "darwin", Proc{Name: "python3", Args: "python3 /Users/u/.local/bin/goose session"}},
+		{"kiro", "linux", Proc{Name: "kiro-cli"}},
+		{"kiro", "darwin", Proc{Name: "qchat"}},
+		{"kiro", "windows", Proc{Name: "kiro.exe"}},
+		{"droid", "linux", Proc{Name: "droid"}},
+		{"droid", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@factory/cli/bin/droid.js"}},
+		{"kimi", "linux", Proc{Name: "kimi"}},
+		{"kimi", "linux", Proc{Name: "uvx", Args: "uvx kimi-cli"}},
+		{"vibe", "linux", Proc{Name: "vibe"}},
+		{"vibe", "linux", Proc{Name: "uvx", Args: "uvx mistral-vibe"}},
+		{"crush", "linux", Proc{Name: "crush"}},
+		{"auggie", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@augmentcode/auggie/cli.js"}},
+		{"openhands", "linux", Proc{Name: "openhands"}},
+		{"openhands", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/openhands"}},
+		{"hermes", "linux", Proc{Name: "hermes"}},
+		{"hermes", "linux", Proc{Name: "python3", Args: "python3 /home/u/.venv/bin/hermes-agent"}},
+		{"plandex", "linux", Proc{Name: "plandex"}},
+		{"roocode", "linux", Proc{Name: "roocode"}},
+		{"roocode", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/@roocode/cli/index.js"}},
+		{"llm", "linux", Proc{Name: "llm"}},
+		{"llm", "linux", Proc{Name: "python3", Args: "python3 /home/u/.local/bin/llm prompt hi"}},
+		{"mods", "linux", Proc{Name: "mods"}},
+		{"sgpt", "linux", Proc{Name: "sgpt"}},
+		{"sgpt", "linux", Proc{Name: "uvx", Args: "uvx shell-gpt"}},
+		{"aichat", "linux", Proc{Name: "aichat"}},
+		// Cloud / Dev CLIs
+		{"gh", "linux", Proc{Name: "gh"}},
+		{"gh", "windows", Proc{Name: "gh.exe"}},
+		{"wrangler", "linux", Proc{Name: "node", Args: "node /home/u/proj/node_modules/.bin/wrangler dev"}},
+		{"vercel", "linux", Proc{Name: "node", Args: "node /usr/lib/node_modules/vercel/dist/index.js"}},
+		{"supabase", "linux", Proc{Name: "supabase"}},
+		{"gcloud", "linux", Proc{Name: "python3", Args: "python3 /usr/lib/google-cloud-sdk/lib/gcloud.py auth login"}},
+		{"gcloud", "windows", Proc{Name: "gcloud.exe"}},
+		{"aws", "linux", Proc{Name: "aws"}},
+		{"aws", "linux", Proc{Name: "python3", Args: "python3 -m awscli s3 ls"}},
+		{"aws", "windows", Proc{Name: "aws.exe"}},
+	}
+	for _, tc := range pos {
+		pr := mustPreset(tc.id)
+		var r Rule
+		switch tc.os {
+		case "darwin":
+			r = pr.Darwin
+		case "windows":
+			r = pr.Windows
+		default:
+			r = pr.Linux
+		}
+		if !r.Match(tc.p) {
+			t.Errorf("preset %q (%s) failed to match %+v", tc.id, tc.os, tc.p)
+		}
+	}
+
+	// Negative cases: ordinary processes and scripts must NOT match ANY CLI preset.
+	neg := []Proc{
+		{Name: "python", Path: "/usr/bin/python", Args: "python server.py"},
+		{Name: "python3", Path: "/usr/bin/python3.12", Args: "python3 /home/u/work/my_llm_eval.py"},
+		{Name: "python3", Path: "/usr/bin/python3", Args: "python3 /home/u/raider.py"},
+		{Name: "node", Path: "/usr/bin/node", Args: "node index.js"},
+		{Name: "node", Path: "/usr/bin/node", Args: "node /home/u/projects/api_client.js"},
+		{Name: "node", Path: "/usr/bin/node", Args: "node /home/u/projects/recline/index.js"},
+		{Name: "uv", Path: "/usr/bin/uv", Args: "uv run pytest"},
+		{Name: "ping", Path: "/usr/bin/ping"},
+		{Name: "ping.exe", Path: `C:\Windows\System32\ping.exe`},
+		{Name: "bash", Path: "/bin/bash"},
+		{Name: "curl", Path: "/usr/bin/curl"},
+		{Name: "chromium", Path: "/usr/bin/chromium"},
+	}
+	for _, pr := range Presets {
+		if !pr.CLI {
+			continue
+		}
+		for _, np := range neg {
+			for _, osRule := range []struct {
+				os   string
+				rule Rule
+			}{{"darwin", pr.Darwin}, {"windows", pr.Windows}, {"linux", pr.Linux}} {
+				if osRule.rule.Match(np) {
+					t.Errorf("CLI preset %q (%s) falsely matched %+v", pr.ID, osRule.os, np)
+				}
+			}
+		}
+	}
+}
+
+func TestIsInterpreter(t *testing.T) {
+	for _, yes := range []string{"node", "node.exe", "python", "python3", "python3.12", "bun", "deno", "uv", "uvx", "uv.exe", "/usr/bin/uvx"} {
+		if !isInterpreter(yes) {
+			t.Errorf("isInterpreter(%q) = false, want true", yes)
+		}
+	}
+	for _, no := range []string{"bash", "curl", "claude", "aider", "gh", "ping"} {
+		if isInterpreter(no) {
+			t.Errorf("isInterpreter(%q) = true, want false", no)
 		}
 	}
 }

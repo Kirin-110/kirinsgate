@@ -148,7 +148,7 @@ func (t *Tray) onReady() {
 	t.mApps = item(T("apps"))
 	t.appItems = map[string]*systray.MenuItem{}
 	for i, p := range procs.Presets {
-		if p.Browser && !procs.Presets[i-1].Browser {
+		if i > 0 && ((p.CLI && !procs.Presets[i-1].CLI) || (p.Browser && !procs.Presets[i-1].Browser)) {
 			t.mApps.AddSeparator()
 		}
 		t.appItems[p.ID] = t.mApps.AddSubMenuItemCheckbox(p.Name, "", false)
