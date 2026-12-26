@@ -32,7 +32,8 @@ type Tray struct {
 	OnQuit      func()
 	UpdateCheck bool
 	Stats       *app.Stats
-	Onboarding  func() bool // a fresh install: the tray window opens by itself for the first setup
+	Onboarding  func() bool       // a fresh install: the tray window opens by itself for the first setup
+	OpenPanelFn func(page string) // optional override to open panel directly without spawning a subprocess
 
 	mu           sync.Mutex
 	lastIcon     string
@@ -81,7 +82,7 @@ func (t *Tray) onReady() {
 	var hidden *systray.MenuItem
 	if compact {
 		t.pop = &popover{
-			OnFallback: func() { go OpenPanel("") },
+			OnFallback: func() { go t.openPanel("") },
 		}
 		hidden = systray.AddMenuItem("", "")
 		hidden.Hide()
@@ -193,7 +194,7 @@ func (t *Tray) onReady() {
 			go func() {
 				time.Sleep(4 * time.Second) // the window loads and the first IP check is in
 				if !t.pop.send("show") {
-					OpenPanel("")
+					t.openPanel("")
 				}
 			}()
 		}
@@ -231,16 +232,16 @@ func (t *Tray) loop() {
 		case <-t.mAllowCountry.ClickedCh:
 			t.G.AllowCurrentCountry(time.Now())
 		case <-t.mPanel.ClickedCh:
-			go OpenPanel("")
+			go t.openPanel("")
 		case <-openClicks:
 			go func() {
 				if !t.pop.send("show") {
-					OpenPanel("")
+					t.openPanel("")
 				}
 			}()
 		case <-t.mTrust.ClickedCh:
 			t.G.TrustCurrentNetwork(time.Now(), "")
-			go OpenPanel("networks") // to give it a name
+			go t.openPanel("networks") // to give it a name
 		case <-t.mReport.ClickedCh:
 			_ = app.OpenURL(app.ReportURL(t.Version))
 		case <-t.mCheck.ClickedCh:
@@ -304,7 +305,7 @@ func (t *Tray) iconClicked() {
 	go func() {
 		if !t.pop.send("toggle") {
 			app.Logf("окно в трее не запускается, открываю панель")
-			OpenPanel("")
+			t.openPanel("")
 		}
 	}()
 }
@@ -660,6 +661,14 @@ func HeadlessRender(s guard.Snapshot, evs []guard.Event) {
 	})
 }
 
+func (t *Tray) openPanel(page string) {
+	if t.OpenPanelFn != nil {
+		t.OpenPanelFn(page)
+		return
+	}
+	OpenPanel(page)
+}
+
 // OpenPanel starts `kirinsgate panel`, which shows the panel window, on a page ("" - the overview).
 func OpenPanel(page string) {
 	exe, err := os.Executable()
@@ -668,5 +677,7 @@ func OpenPanel(page string) {
 	}
 	cmd := exec.Command(exe, "panel", page)
 	cmd.Env = append(os.Environ(), "KIRINSGATE_CHILD=1") // the panel needs no supervisor
-	_ = cmd.Start()
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }

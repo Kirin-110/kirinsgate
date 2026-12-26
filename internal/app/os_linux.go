@@ -7,13 +7,22 @@ import (
 	"path/filepath"
 )
 
-func Notify(title, body string) {
-	_ = exec.Command("notify-send", "-a", "Kirins;Gate", title, body).Start()
+func startDetached(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
-func OpenFile(path string) error { return exec.Command("xdg-open", path).Start() }
-func OpenURL(u string) error     { return exec.Command("xdg-open", u).Start() }
-func Reveal(path string) error   { return exec.Command("xdg-open", filepath.Dir(path)).Start() }
+func Notify(title, body string) {
+	_ = startDetached("notify-send", "-a", "Kirins;Gate", title, body)
+}
+
+func OpenFile(path string) error { return startDetached("xdg-open", path) }
+func OpenURL(u string) error     { return startDetached("xdg-open", u) }
+func Reveal(path string) error   { return startDetached("xdg-open", filepath.Dir(path)) }
 
 func SystemLanguage() string { return langFromEnv() }
 

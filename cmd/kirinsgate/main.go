@@ -130,6 +130,7 @@ func run(tray bool) {
 	}()
 	stop := func() {
 		cancel()
+		srv.Shutdown()
 		<-done
 		app.Logf("Kirins;Gate stopped")
 	}
@@ -146,9 +147,21 @@ func run(tray bool) {
 		stop()
 		return
 	}
-	t := &ui.Tray{G: r.G, Version: version, OnQuit: stop, UpdateCheck: cfg.UpdateCheck, Stats: stats}
+	openCurrentPanel := func(page string) {
+		if err := srv.EnsurePanelInfo(); err != nil {
+			app.Logf("panel.json: %v", err)
+		}
+		if u := srv.PanelURL(page); u != "" {
+			if err := openPanelURL(u); err != nil {
+				app.Logf("open panel: %v", err)
+			}
+			return
+		}
+		ui.OpenPanel(page)
+	}
+	t := &ui.Tray{G: r.G, Version: version, OnQuit: stop, UpdateCheck: cfg.UpdateCheck, Stats: stats, OpenPanelFn: openCurrentPanel}
 	srv.UpdateAvailable, srv.UpdateInfo, srv.InstallUpdate = t.UpdateAvailable, t.UpdateInfo, t.InstallUpdate
-	srv.OpenPanel = ui.OpenPanel
+	srv.OpenPanel = openCurrentPanel
 	t.Onboarding = srv.OnboardingPending
 	go func() {
 		<-sig
@@ -521,6 +534,13 @@ func runPopover() error {
 	return window.Popover(p.URL+"pop.html?t="+p.Token, os.Stdin)
 }
 
+func openPanelURL(u string) error {
+	if err := window.Open(u, "Kirins;Gate", ui.T("panel.close"), ui.T("panel.quit")); err != nil {
+		return app.OpenURL(u)
+	}
+	return nil
+}
+
 func openPanel(page string) error {
 	p, err := ui.ReadPanelInfo()
 	if err != nil {
@@ -530,8 +550,5 @@ func openPanel(page string) error {
 	if page != "" && !strings.ContainsAny(page, "?#&/") {
 		url += "#" + page
 	}
-	if err := window.Open(url, "Kirins;Gate", ui.T("panel.close"), ui.T("panel.quit")); err != nil {
-		return app.OpenURL(url)
-	}
-	return nil
+	return openPanelURL(url)
 }

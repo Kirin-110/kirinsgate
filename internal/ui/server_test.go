@@ -3,9 +3,11 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +35,15 @@ func startServer(t *testing.T) (*Server, PanelInfo, *guard.Guard) {
 	g.Step(time.Now())
 	g.HandleProbe(time.Now(), guard.ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2})
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	s := &Server{G: g, Stats: app.LoadStats(), Version: "1.2.0"}
 	if err := s.Start(ctx); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		s.Shutdown()
+	})
 	info, err := ReadPanelInfo()
 	if err != nil {
 		t.Fatal(err)
@@ -402,5 +408,160 @@ func TestServerExposesCLIPresets(t *testing.T) {
 	}
 	if a, ok := byID["chrome"]; !ok || a.CLI || !a.Browser {
 		t.Fatalf("chrome preset unexpected flags: %+v (ok=%v)", a, ok)
+	}
+}
+
+func TestServerPanelInfoRestartRace(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KIRINSGATE_DIR", dir)
+	newSrv := func() *Server {
+		cfg := config.Default()
+		g := guard.New(cfg, guard.Deps{
+			Fingerprint: func() string { return "x" },
+			StartProbe:  func(*config.Config) {},
+			Procs:       noProcs{},
+			SaveConfig:  func(*config.Config) error { return nil },
+		})
+		return &Server{G: g, Stats: app.LoadStats(), Version: "1.2.0"}
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	srv1 := newSrv()
+	if err := srv1.Start(ctx1); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel1()
+		srv1.Shutdown()
+	})
+	info1, err := ReadPanelInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info1.PID != os.Getpid() {
+		t.Fatalf("info1.PID = %d, want %d", info1.PID, os.Getpid())
+	}
+
+	// Simulate a new instance starting and overwriting panel.json before the old one finishes shutting down.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	srv2 := newSrv()
+	if err := srv2.Start(ctx2); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel2()
+		srv2.Shutdown()
+	})
+	info2, err := ReadPanelInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info2.Token == info1.Token || info2.URL == info1.URL {
+		t.Fatalf("expected distinct panel info for srv2: info1=%+v info2=%+v", info1, info2)
+	}
+
+	// Old server shuts down: must NOT remove the new server's panel.json.
+	cancel1()
+	srv1.Shutdown()
+
+	got, err := ReadPanelInfo()
+	if err != nil {
+		t.Fatalf("old server shutdown removed new server panel.json: %v", err)
+	}
+	if got.Token != info2.Token || got.URL != info2.URL {
+		t.Fatalf("panel.json after srv1 shutdown = %+v, want %+v", got, info2)
+	}
+
+	// Verify no temp files were left behind.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "panel.json.tmp") {
+			t.Fatalf("leftover temp file: %s", e.Name())
+		}
+	}
+
+	// Now the owning server shuts down: panel.json must be removed.
+	cancel2()
+	srv2.Shutdown()
+	if _, err := ReadPanelInfo(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected panel.json removed after srv2 shutdown, got err=%v", err)
+	}
+}
+
+func TestServerPanelURLAndEnsurePanelInfo(t *testing.T) {
+	var unstarted Server
+	if got := unstarted.PanelURL(""); got != "" {
+		t.Fatalf("unstarted.PanelURL('') = %q, want empty", got)
+	}
+	if got := unstarted.PanelURL("apps"); got != "" {
+		t.Fatalf("unstarted.PanelURL('apps') = %q, want empty", got)
+	}
+	if err := unstarted.EnsurePanelInfo(); err != nil {
+		t.Fatalf("unstarted.EnsurePanelInfo() = %v, want nil", err)
+	}
+
+	s, info, _ := startServer(t)
+	base := info.URL + "?t=" + info.Token
+
+	if got := s.PanelURL(""); got != base {
+		t.Fatalf("PanelURL('') = %q, want %q", got, base)
+	}
+	if got := s.PanelURL("apps"); got != base+"#apps" {
+		t.Fatalf("PanelURL('apps') = %q, want %q", got, base+"#apps")
+	}
+	for _, bad := range []string{"bad?x", "bad#x", "bad&x", "bad/x"} {
+		if got := s.PanelURL(bad); got != base {
+			t.Fatalf("PanelURL(%q) = %q, want %q", bad, got, base)
+		}
+	}
+
+	// EnsurePanelInfo restores a deleted panel.json.
+	if err := os.Remove(panelInfoPath()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPanelInfo(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected ENOENT after remove, got %v", err)
+	}
+	if err := s.EnsurePanelInfo(); err != nil {
+		t.Fatalf("EnsurePanelInfo after remove: %v", err)
+	}
+	restored, err := ReadPanelInfo()
+	if err != nil {
+		t.Fatalf("ReadPanelInfo after EnsurePanelInfo: %v", err)
+	}
+	if restored.URL != info.URL || restored.Token != info.Token {
+		t.Fatalf("restored = %+v, want %+v", restored, info)
+	}
+
+	// EnsurePanelInfo also heals a stale panel.json with another token.
+	if err := os.WriteFile(panelInfoPath(), []byte(`{"url":"http://127.0.0.1:1/","token":"stale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsurePanelInfo(); err != nil {
+		t.Fatalf("EnsurePanelInfo after stale write: %v", err)
+	}
+	healed, err := ReadPanelInfo()
+	if err != nil {
+		t.Fatalf("ReadPanelInfo after heal: %v", err)
+	}
+	if healed.URL != info.URL || healed.Token != info.Token {
+		t.Fatalf("healed = %+v, want %+v", healed, info)
+	}
+}
+
+func TestTrayOpenPanelUsesCustomCallback(t *testing.T) {
+	var got []string
+	tr := &Tray{
+		OpenPanelFn: func(page string) {
+			got = append(got, page)
+		},
+	}
+	tr.openPanel("")
+	tr.openPanel("networks")
+	if len(got) != 2 || got[0] != "" || got[1] != "networks" {
+		t.Fatalf("OpenPanelFn calls = %q, want [\"\" \"networks\"]", got)
 	}
 }

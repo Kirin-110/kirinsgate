@@ -56,9 +56,13 @@ type Server struct {
 	leakReport  *app.LeakReport
 	repReport   *app.IPReputation
 	first       *onboarding
-	token       string
-	addr        string
-	extPort     string
+
+	panelMu    sync.Mutex
+	token      string
+	addr       string
+	stopCancel context.CancelFunc
+	done       chan struct{}
+	extPort    string
 }
 
 const cookieName = "kirinsgate"
@@ -70,6 +74,7 @@ func (s *Server) OnboardingPending() bool { return s.first != nil && s.first.isP
 type PanelInfo struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
+	PID   int    `json:"pid,omitempty"`
 }
 
 func panelInfoPath() string { return filepath.Join(app.Dir(), "panel.json") }
@@ -84,7 +89,118 @@ func ReadPanelInfo() (PanelInfo, error) {
 	return p, json.Unmarshal(b, &p)
 }
 
-// Start listens on a random local port and serves until ctx ends.
+func writePanelInfo(info PanelInfo) error {
+	path := panelInfoPath()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "panel.json.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func removePanelInfoIfOwned(token string) {
+	if token == "" {
+		return
+	}
+	cur, err := ReadPanelInfo()
+	if err != nil {
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(cur.Token), []byte(token)) != 1 {
+		return
+	}
+	_ = os.Remove(panelInfoPath())
+}
+
+func (s *Server) panelInfo() (PanelInfo, bool) {
+	s.panelMu.Lock()
+	addr, token := s.addr, s.token
+	s.panelMu.Unlock()
+	if addr == "" || token == "" {
+		return PanelInfo{}, false
+	}
+	return PanelInfo{
+		URL:   "http://" + addr + "/",
+		Token: token,
+		PID:   os.Getpid(),
+	}, true
+}
+
+// EnsurePanelInfo verifies panel.json on disk matches this running Server and
+// atomically rewrites it if missing, unreadable, or stale.
+func (s *Server) EnsurePanelInfo() error {
+	want, ok := s.panelInfo()
+	if !ok {
+		return nil
+	}
+	if cur, err := ReadPanelInfo(); err == nil && cur.URL == want.URL && cur.Token == want.Token {
+		return nil
+	}
+	return writePanelInfo(want)
+}
+
+// PanelURL returns the authenticated panel URL directly from memory (with an
+// optional safe page fragment), or "" if the server is not started.
+func (s *Server) PanelURL(page string) string {
+	info, ok := s.panelInfo()
+	if !ok {
+		return ""
+	}
+	u := info.URL + "?t=" + info.Token
+	if page != "" && !strings.ContainsAny(page, "?#&/") {
+		u += "#" + page
+	}
+	return u
+}
+
+// Shutdown closes the panel HTTP server and removes panel.json only if it still
+// belongs to this instance, blocking until cleanup completes.
+func (s *Server) Shutdown() {
+	s.panelMu.Lock()
+	stop := s.stopCancel
+	done := s.done
+	s.panelMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// Start listens on a random local port and serves until ctx ends or Shutdown is called.
 func (s *Server) Start(ctx context.Context) error {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -92,17 +208,29 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
+		_ = ln.Close()
 		return err
 	}
-	s.token = hex.EncodeToString(b)
+	token := hex.EncodeToString(b)
+	addr := ln.Addr().String()
+	info := PanelInfo{URL: "http://" + addr + "/", Token: token, PID: os.Getpid()}
+	if err := writePanelInfo(info); err != nil {
+		_ = ln.Close()
+		return err
+	}
+
+	srvCtx, stopCancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	s.panelMu.Lock()
+	s.token = token
+	s.addr = addr
+	s.stopCancel = stopCancel
+	s.done = done
+	s.panelMu.Unlock()
+
 	s.news = newWhatsNew(s.Version)
 	s.first = newOnboarding()
-	s.addr = ln.Addr().String()
-	info, _ := json.Marshal(PanelInfo{URL: "http://" + s.addr + "/", Token: s.token})
-	if err := os.WriteFile(panelInfoPath(), info, 0o600); err != nil {
-		ln.Close()
-		return err
-	}
 
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(panelFiles, "panel")
@@ -114,8 +242,9 @@ func (s *Server) Start(ctx context.Context) error {
 
 	srv := &http.Server{Handler: s.guardRequest(mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
-		<-ctx.Done()
-		_ = os.Remove(panelInfoPath())
+		defer close(done)
+		<-srvCtx.Done()
+		removePanelInfoIfOwned(token)
 		_ = srv.Close()
 	}()
 	go func() { _ = srv.Serve(ln) }()
